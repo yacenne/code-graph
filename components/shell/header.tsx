@@ -14,14 +14,20 @@ interface HeaderProps {
   organization?: OrganizationSummary | null;
   orgRole?: string | null;
   repositoryName?: string;
-  isScaffoldPreview?: boolean;
+  branch?: string | null;
+  commitHash?: string | null;
+  onRerun?: () => void;
+  isRerunning?: boolean;
 }
 
 export function Header({
   organization,
   orgRole,
   repositoryName,
-  isScaffoldPreview,
+  branch,
+  commitHash,
+  onRerun,
+  isRerunning,
 }: HeaderProps) {
   return (
     <header className="h-11 border-b border-surface-border bg-surface px-3 flex items-center justify-between gap-4 select-none">
@@ -39,15 +45,17 @@ export function Header({
 
         <span className="text-surface-border">/</span>
 
-        {isScaffoldPreview ? (
+        {repositoryName ? (
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-2 rounded border border-surface-border bg-surface-subtle px-2 py-0.5 text-xs font-mono">
               <span className="font-semibold text-foreground">
-                {repositoryName ?? "repository"}
+                {repositoryName}
               </span>
-              <span className="text-[10px] text-muted-text uppercase tracking-wider">
-                [preview]
-              </span>
+              {(branch || commitHash) && (
+                <span className="text-[10px] text-muted-text">
+                  {branch ?? "—"} @ {commitHash ? commitHash.slice(0, 7) : "—"}
+                </span>
+              )}
             </div>
             <Link
               href="/"
@@ -55,6 +63,17 @@ export function Header({
             >
               <span>← Dashboard</span>
             </Link>
+            {onRerun && (
+              <button
+                type="button"
+                onClick={onRerun}
+                disabled={isRerunning}
+                className="h-6 px-2 text-xs font-mono rounded border border-surface-border bg-surface-subtle text-muted-text hover:text-foreground hover:bg-surface transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                title="Re-run repository analysis from latest commit"
+              >
+                <span>{isRerunning ? "Re-running..." : "Re-run"}</span>
+              </button>
+            )}
           </div>
         ) : (
           <>
@@ -125,25 +144,6 @@ export function Header({
       </>
     )}
   </div>
-
-      {/* Target Repository Input and Navigation */}
-      <div className="flex-1 max-w-md hidden md:flex items-center gap-2">
-        <div className="flex-1 flex items-center rounded border border-surface-border bg-surface-subtle px-2 py-0.5 text-xs font-mono text-muted-text">
-          <span className="text-muted-text mr-2 select-none">repo:</span>
-          <span className="truncate select-all text-muted-text">
-            {repositoryName ?? "github.com/owner/repository"}
-          </span>
-        </div>
-        {!isScaffoldPreview && (
-          <Link
-            href="/preview"
-            className="h-6 px-2 text-xs font-mono rounded border border-surface-border bg-surface-subtle text-muted-text hover:text-foreground hover:bg-surface transition-colors flex items-center shrink-0"
-            title="Open canvas preview with parsed scaffolding data"
-          >
-            <span>Canvas Preview →</span>
-          </Link>
-        )}
-      </div>
 
       {/* Controls: Theme & User Session */}
       <div className="flex items-center gap-3">

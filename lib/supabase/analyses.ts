@@ -1,15 +1,21 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServerClient } from "@/lib/supabase/server";
+import type { CoverageReport, Edge, EdgeKind, FileNode, ParserResult } from "@/lib/parser/types";
 
 export interface AnalysisItem {
   id: string;
   organization_id: string;
   project_id: string;
   status: "pending" | "analyzing" | "completed" | "failed" | string;
+  stage: string;
+  stage_message: string | null;
+  failed_stage: string | null;
   commit_hash: string | null;
   branch: string | null;
   file_count: number;
   edge_count: number;
   coverage_percent: number;
+  coverage_report: CoverageReport | null;
   error_message: string | null;
   created_at: string;
   updated_at: string;
@@ -19,6 +25,30 @@ export interface AnalysisItem {
     repo_url: string;
   } | null;
 }
+
+const ANALYSIS_SELECT_COLUMNS = `
+  id,
+  organization_id,
+  project_id,
+  status,
+  stage,
+  stage_message,
+  failed_stage,
+  commit_hash,
+  branch,
+  file_count,
+  edge_count,
+  coverage_percent,
+  coverage_report,
+  error_message,
+  created_at,
+  updated_at,
+  projects (
+    id,
+    name,
+    repo_url
+  )
+`;
 
 /**
  * Reads all analyses visible to the active session.
@@ -33,31 +63,178 @@ export async function getAnalyses(): Promise<AnalysisItem[]> {
 
   const { data, error } = await supabase
     .from("analyses")
-    .select(`
-      id,
-      organization_id,
-      project_id,
-      status,
-      commit_hash,
-      branch,
-      file_count,
-      edge_count,
-      coverage_percent,
-      error_message,
-      created_at,
-      updated_at,
-      projects (
-        id,
-        name,
-        repo_url
-      )
-    `)
-    .order("created_at", { ascending: false });
+    .select(ANALYSIS_SELECT_COLUMNS)
+    .order("created_at", { ascending: false })
+    .limit(100);
 
   if (error) {
-    console.error("[Cartograph] Failed to fetch analyses via Supabase client:", error);
+    console.error("[Cartograph] Failed to fetch analyses via Supabase client:", error.message, error);
     return [];
   }
 
   return (data as unknown as AnalysisItem[]) ?? [];
+}
+
+/**
+ * Reads a single analysis visible to the active session (enforced by RLS).
+ */
+export async function getAnalysisById(
+  analysisId: string,
+  supabaseClient?: SupabaseClient
+): Promise<AnalysisItem | null> {
+  const supabase = supabaseClient ?? (await createServerClient());
+
+  const { data, error } = await supabase
+    .from("analyses")
+    .select(ANALYSIS_SELECT_COLUMNS)
+    .eq("id", analysisId)
+    .maybeSingle();
+
+  if (error) {
+    console.error("[Cartograph] Failed to fetch analysis by ID:", error);
+    return null;
+  }
+
+  return (data as unknown as AnalysisItem) ?? null;
+}
+
+interface StoredFileRow {
+  id: string;
+  path: string;
+  folder: string;
+  extension: string;
+  lines: number;
+  hash: string;
+  fan_in: number;
+  fan_out: number;
+}
+
+interface StoredEdgeRow {
+  source_file_id: string;
+  target_file_id: string;
+  kind: string;
+  specifier: string;
+}
+
+async function fetchAllRange<T>(
+  queryPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>
+): Promise<T[]> {
+  const pageSize = 1000;
+  const rows: T[] = [];
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await queryPage(from, from + pageSize - 1);
+    if (error) {
+      throw new Error(error.message);
+    }
+    if (!data || data.length === 0) {
+      break;
+    }
+    rows.push(...data);
+    if (data.length < pageSize) {
+      break;
+    }
+    from += pageSize;
+  }
+
+  return rows;
+}
+
+/**
+ * Reconstructs a full ParserResult from stored Postgres rows for a completed analysis.
+ */
+export async function getAnalysisGraphData(
+  analysisId: string,
+  supabaseClient?: SupabaseClient
+): Promise<{ analysis: AnalysisItem; data: ParserResult } | null> {
+  const supabase = supabaseClient ?? (await createServerClient());
+  const analysis = await getAnalysisById(analysisId, supabase);
+
+  if (!analysis) {
+    return null;
+  }
+
+  const fileRows = await fetchAllRange<StoredFileRow>((from, to) =>
+    supabase
+      .from("files")
+      .select("id, path, folder, extension, lines, hash, fan_in, fan_out")
+      .eq("analysis_id", analysisId)
+      .order("path", { ascending: true })
+      .range(from, to)
+  );
+
+  const edgeRows = await fetchAllRange<StoredEdgeRow>((from, to) =>
+    supabase
+      .from("edges")
+      .select("source_file_id, target_file_id, kind, specifier")
+      .eq("analysis_id", analysisId)
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
+
+  const pathById = new Map<string, string>();
+  const foldersSet = new Set<string>();
+  const files: FileNode[] = fileRows.map((row) => {
+    pathById.set(row.id, row.path);
+    const folder = row.folder || ".";
+    foldersSet.add(folder);
+    return {
+      path: row.path,
+      folder,
+      extension: row.extension,
+      lines: row.lines,
+      hash: row.hash,
+      fanIn: row.fan_in,
+      fanOut: row.fan_out,
+    };
+  });
+
+  const edges: Edge[] = [];
+  for (const row of edgeRows) {
+    const source = pathById.get(row.source_file_id);
+    const target = pathById.get(row.target_file_id);
+    if (source && target) {
+      edges.push({
+        source,
+        target,
+        kind: row.kind as EdgeKind,
+        specifier: row.specifier,
+      });
+    }
+  }
+
+  const defaultCoverage: CoverageReport = {
+    filesFound: files.length,
+    filesParsed: files.length,
+    filesSkipped: 0,
+    skippedFiles: [],
+    skipReasonsSummary: {},
+    imports: {
+      total: edges.length,
+      internal: edges.length,
+      external: 0,
+      excluded: 0,
+      unresolved: 0,
+    },
+    reExports: {
+      found: 0,
+      resolved: 0,
+      unresolved: 0,
+      gaps: [],
+    },
+    unresolvedImports: [],
+    externalPackages: [],
+  };
+
+  return {
+    analysis,
+    data: {
+      repoPath: analysis.projects?.repo_url ?? "",
+      files,
+      edges,
+      coverage: analysis.coverage_report ?? defaultCoverage,
+      folders: Array.from(foldersSet).sort(),
+    },
+  };
 }

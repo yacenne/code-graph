@@ -46,13 +46,24 @@ export async function parseRepository(
     }
   }
 
-  // 1. Walk repository structurally
+  // 1. Walk repository structurally (select stage)
+  await options?.onStage?.('select', 'Selecting TypeScript and JavaScript modules...');
   const { totalFound, parsedNodes, fileContents, skippedFiles } =
     walkRepository(absoluteRoot);
 
+  await options?.onSelected?.({
+    filesFound: totalFound,
+    filesParsed: parsedNodes.length,
+    filesSkipped: skippedFiles.length,
+  });
+
   const parsedFilePathsSet = new Set(parsedNodes.map((n) => n.path));
 
-  // 2. Extract AST imports, re-exports, and dynamic imports
+  // 2. Extract AST imports, re-exports, and dynamic imports (parse stage)
+  await options?.onStage?.(
+    'parse',
+    `Parsing AST imports across ${parsedNodes.length} files (${skippedFiles.length} skipped)...`
+  );
   const rawImports = extractRepositoryImports(fileContents);
 
   // 3. Resolve imports

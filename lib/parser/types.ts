@@ -118,7 +118,17 @@ export interface ParserResult {
   folders: string[];
 }
 
+export type ParserStage = 'select' | 'parse';
+
 export interface ParserOptions {
   /** Custom adapter if any; defaults to fallbackAdapter */
   adapter?: import('./adapter').FrameworkAdapter;
+  /** Optional stage progress callback (used by callers without coupling parser to DB/UI) */
+  onStage?: (stage: ParserStage, message: string) => void | Promise<void>;
+  /** Optional hook invoked immediately after file selection, before AST parsing */
+  onSelected?: (summary: {
+    filesFound: number;
+    filesParsed: number;
+    filesSkipped: number;
+  }) => void | Promise<void>;
 }

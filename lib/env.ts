@@ -25,6 +25,10 @@ export const env = {
   get CLERK_SECRET_KEY(): string {
     return requireEnv("CLERK_SECRET_KEY");
   },
+  get SUPABASE_SECRET_KEY(): string | undefined {
+    const val = process.env.SUPABASE_SECRET_KEY?.trim();
+    return val || undefined;
+  },
   get NEXT_PUBLIC_CLERK_SIGN_IN_URL(): string {
     return process.env.NEXT_PUBLIC_CLERK_SIGN_IN_URL?.trim() || "/sign-in";
   },

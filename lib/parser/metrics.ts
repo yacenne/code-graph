@@ -1,4 +1,4 @@
-import type { Edge, FileNode } from './types';
+import type { CoverageReport, Edge, FileNode } from './types';
 
 /**
  * Deduplicates edges by source, target, and kind.
@@ -74,4 +74,17 @@ export function extractDistinctFolders(files: readonly FileNode[]): string[] {
     folders.add(file.folder);
   }
   return Array.from(folders).sort();
+}
+
+/**
+ * Computes the import resolution coverage percentage (0..100, rounded to 2 decimals).
+ * Pure function over a CoverageReport.
+ */
+export function computeCoveragePercent(coverage: CoverageReport): number {
+  const { total, unresolved } = coverage.imports;
+  if (total === 0) {
+    return coverage.filesParsed > 0 ? 100 : 0;
+  }
+  const resolved = Math.max(0, total - unresolved);
+  return Number(((resolved / total) * 100).toFixed(2));
 }

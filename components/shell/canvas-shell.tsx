@@ -1,25 +1,36 @@
 "use client";
 
 import React, { useState, useMemo, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { Header } from "./header";
 import { CanvasView } from "@/components/canvas/canvas-view";
+import { CoverageBanner } from "@/components/canvas/coverage-banner";
 import { DetailPane } from "./detail-pane";
 import type { ParserResult } from "@/lib/parser/types";
 import type { FileCategory } from "@/lib/canvas/categories";
 import { foldRepository } from "@/lib/canvas/folding";
 import type { SelectionState, HoverTarget } from "@/lib/canvas/layout";
+import type { OrganizationSummary } from "@/lib/auth/org";
+import type { AnalysisItem } from "@/lib/supabase/analyses";
 
 interface CanvasShellProps {
   data: ParserResult;
   categories: FileCategory[];
-  repositoryName?: string;
+  repositoryName: string;
+  analysis: AnalysisItem;
+  organization: OrganizationSummary | null;
+  orgRole?: string | null;
 }
 
 export function CanvasShell({
   data,
   categories,
-  repositoryName = "trpc/packages",
+  repositoryName,
+  analysis,
+  organization,
+  orgRole,
 }: CanvasShellProps) {
+  const router = useRouter();
   const totalFiles = data.files.length;
   const totalEdges = data.edges.length;
 
@@ -34,6 +45,28 @@ export function CanvasShell({
   const [hoveredTarget, setHoveredTarget] = useState<HoverTarget | null>(null);
   const [activeTab, setActiveTab] = useState<"structure" | "explanation">("structure");
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [isRerunning, setIsRerunning] = useState(false);
+
+  const handleRerun = useCallback(async () => {
+    const repoUrl = analysis.projects?.repo_url;
+    if (!repoUrl || isRerunning) return;
+
+    setIsRerunning(true);
+    try {
+      const response = await fetch("/api/analyses", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ repoUrl, forceRerun: true }),
+      });
+      if (response.ok) {
+        router.refresh();
+      } else {
+        setIsRerunning(false);
+      }
+    } catch {
+      setIsRerunning(false);
+    }
+  }, [analysis.projects?.repo_url, isRerunning, router]);
 
   const handleCategoryClick = useCallback((categoryId: string) => {
     setSelectedCategoryId((prev) => (prev === categoryId ? null : categoryId));
@@ -87,8 +120,13 @@ export function CanvasShell({
     <div className="flex h-screen w-screen flex-col bg-background text-foreground overflow-hidden font-sans select-none">
       {/* Shell Header */}
       <Header
+        organization={organization}
+        orgRole={orgRole}
         repositoryName={repositoryName}
-        isScaffoldPreview={true}
+        branch={analysis.branch}
+        commitHash={analysis.commit_hash}
+        onRerun={analysis.projects?.repo_url ? handleRerun : undefined}
+        isRerunning={isRerunning}
       />
 
       {/* Main Three-Column Workspace */}
@@ -182,8 +220,16 @@ export function CanvasShell({
               <span>{totalEdges} edges</span>
               <span className="text-surface-border">•</span>
               <span>{data.folders.length} folders</span>
+              <span className="text-surface-border">•</span>
+              <span>{Number(analysis.coverage_percent).toFixed(1)}% coverage</span>
             </div>
           </div>
+
+          {/* Partial Graph Coverage Banner */}
+          <CoverageBanner
+            coveragePercent={Number(analysis.coverage_percent)}
+            coverage={data.coverage}
+          />
 
           {/* Canvas Viewport */}
           <div className="flex-1 relative overflow-hidden">
