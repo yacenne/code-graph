@@ -1,6 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServerClient } from "@/lib/supabase/server";
-import type { CoverageReport, Edge, EdgeKind, FileNode, ParserResult } from "@/lib/parser/types";
+import type {
+  CoverageReport,
+  Edge,
+  EdgeKind,
+  ExtractedRoute,
+  FileNode,
+  ParserResult,
+} from "@/lib/parser/types";
 
 export interface AnalysisItem {
   id: string;
@@ -10,6 +17,7 @@ export interface AnalysisItem {
   stage: string;
   stage_message: string | null;
   failed_stage: string | null;
+  framework?: string | null;
   commit_hash: string | null;
   branch: string | null;
   file_count: number;
@@ -34,6 +42,7 @@ const ANALYSIS_SELECT_COLUMNS = `
   stage,
   stage_message,
   failed_stage,
+  framework,
   commit_hash,
   branch,
   file_count,
@@ -116,6 +125,18 @@ interface StoredEdgeRow {
   specifier: string;
 }
 
+interface StoredFileRoleRow {
+  file_id: string;
+  role: string;
+}
+
+interface StoredRouteRow {
+  file_id: string;
+  method: string;
+  path: string;
+  line: number | null;
+}
+
 async function fetchAllRange<T>(
   queryPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>
 ): Promise<T[]> {
@@ -155,23 +176,46 @@ export async function getAnalysisGraphData(
     return null;
   }
 
-  const fileRows = await fetchAllRange<StoredFileRow>((from, to) =>
-    supabase
-      .from("files")
-      .select("id, path, folder, extension, lines, hash, fan_in, fan_out")
-      .eq("analysis_id", analysisId)
-      .order("path", { ascending: true })
-      .range(from, to)
-  );
+  const [fileRows, edgeRows, roleRows, routeRows] = await Promise.all([
+    fetchAllRange<StoredFileRow>((from, to) =>
+      supabase
+        .from("files")
+        .select("id, path, folder, extension, lines, hash, fan_in, fan_out")
+        .eq("analysis_id", analysisId)
+        .order("path", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllRange<StoredEdgeRow>((from, to) =>
+      supabase
+        .from("edges")
+        .select("source_file_id, target_file_id, kind, specifier")
+        .eq("analysis_id", analysisId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllRange<StoredFileRoleRow>((from, to) =>
+      supabase
+        .from("file_roles")
+        .select("file_id, role")
+        .eq("analysis_id", analysisId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllRange<StoredRouteRow>((from, to) =>
+      supabase
+        .from("routes")
+        .select("file_id, method, path, line")
+        .eq("analysis_id", analysisId)
+        .order("path", { ascending: true })
+        .order("method", { ascending: true })
+        .range(from, to)
+    ),
+  ]);
 
-  const edgeRows = await fetchAllRange<StoredEdgeRow>((from, to) =>
-    supabase
-      .from("edges")
-      .select("source_file_id, target_file_id, kind, specifier")
-      .eq("analysis_id", analysisId)
-      .order("id", { ascending: true })
-      .range(from, to)
-  );
+  const roleByFileId = new Map<string, string>();
+  for (const row of roleRows) {
+    roleByFileId.set(row.file_id, row.role);
+  }
 
   const pathById = new Map<string, string>();
   const foldersSet = new Set<string>();
@@ -179,6 +223,7 @@ export async function getAnalysisGraphData(
     pathById.set(row.id, row.path);
     const folder = row.folder || ".";
     foldersSet.add(folder);
+    const role = roleByFileId.get(row.id);
     return {
       path: row.path,
       folder,
@@ -187,6 +232,7 @@ export async function getAnalysisGraphData(
       hash: row.hash,
       fanIn: row.fan_in,
       fanOut: row.fan_out,
+      ...(role ? { role } : {}),
     };
   });
 
@@ -200,6 +246,19 @@ export async function getAnalysisGraphData(
         target,
         kind: row.kind as EdgeKind,
         specifier: row.specifier,
+      });
+    }
+  }
+
+  const routes: ExtractedRoute[] = [];
+  for (const row of routeRows) {
+    const filePath = pathById.get(row.file_id);
+    if (filePath) {
+      routes.push({
+        filePath,
+        method: row.method,
+        path: row.path,
+        ...(row.line !== null && row.line !== undefined ? { line: row.line } : {}),
       });
     }
   }
@@ -235,6 +294,8 @@ export async function getAnalysisGraphData(
       edges,
       coverage: analysis.coverage_report ?? defaultCoverage,
       folders: Array.from(foldersSet).sort(),
+      framework: analysis.framework || "generic",
+      routes,
     },
   };
 }

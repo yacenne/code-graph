@@ -48,7 +48,7 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
     ? graph.analysis.projects.repo_url.replace("https://github.com/", "")
     : graph.analysis.projects?.name ?? "repository";
 
-  const categories = deriveCategories(graph.data.files);
+  const categories = deriveCategories(graph.data.files, graph.data.framework);
 
   return (
     <CanvasShell

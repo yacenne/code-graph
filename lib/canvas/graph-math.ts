@@ -1,4 +1,5 @@
 import type { FileNode, Edge, ParserResult } from '@/lib/parser/types';
+import { isEntryRole, resolveFileRoleId } from '@/lib/adapters/taxonomy';
 
 export type WalkDirection = 'dependencies' | 'blastRadius';
 
@@ -72,67 +73,76 @@ export function transitiveWalk(
 }
 
 /**
- * Checks whether a file path corresponds to a framework-reached entry point or configuration file.
+ * Checks whether a file corresponds to a framework-reached entry point or configuration file.
  *
- * "A file nothing imports is not automatically an orphan. Pages, routes, layouts,
- * middleware and config are reached by the framework, and the import graph was never
- * going to show that. Reporting them as unused would be the parser describing the limits
- * of its own view as a finding about the code."
+ * When framework/role metadata from an adapter is available, uses the framework taxonomy's
+ * entry-role flag rather than hardcoding framework paths. Falls back to universal root config
+ * checks when called without adapter context.
  */
-export function isFrameworkReachable(filePath: string): boolean {
+export function isFrameworkReachable(
+  filePath: string,
+  framework?: string | null,
+  assignedRole?: string | null
+): boolean {
+  if (assignedRole && isEntryRole(framework, assignedRole)) {
+    return true;
+  }
+
+  if (framework) {
+    const resolvedRole = resolveFileRoleId(
+      { path: filePath, role: assignedRole ?? undefined },
+      framework
+    );
+    if (isEntryRole(framework, resolvedRole)) {
+      return true;
+    }
+  }
+
   const normalized = filePath.replace(/\\/g, '/').toLowerCase();
   const segments = normalized.split('/');
   const fileName = segments[segments.length - 1];
   const baseName = fileName.replace(/\.[^.]+$/, '');
 
-  // 1. Next.js App Router special files: match only when path contains an 'app' segment
-  // (e.g. app/page.tsx, src/app/dashboard/layout.tsx, app/api/route.ts)
-  const isInsideApp = segments.includes('app');
-  if (
-    isInsideApp &&
-    [
-      'page',
-      'route',
-      'layout',
-      'template',
-      'error',
-      'global-error',
-      'loading',
-      'not-found',
-      'default',
-    ].includes(baseName)
-  ) {
-    return true;
+  // Fallback entry checks when no adapter ran
+  if (!framework) {
+    const isInsideApp = segments.includes('app');
+    if (
+      isInsideApp &&
+      [
+        'page',
+        'route',
+        'layout',
+        'template',
+        'error',
+        'global-error',
+        'loading',
+        'not-found',
+        'default',
+      ].includes(baseName)
+    ) {
+      return true;
+    }
+    if (segments[0] === 'pages' || (segments[0] === 'src' && segments[1] === 'pages')) {
+      return true;
+    }
+    const isRootOrSrc =
+      segments.length === 1 || (segments.length === 2 && segments[0] === 'src');
+    if (isRootOrSrc && ['middleware', 'proxy', 'instrumentation'].includes(baseName)) {
+      return true;
+    }
   }
 
-  // 2. Next.js Pages router: match only under root-level 'pages' or 'src/pages'
-  // (e.g. pages/index.tsx, pages/api/hello.ts, src/pages/about.tsx)
-  if (segments[0] === 'pages' || (segments[0] === 'src' && segments[1] === 'pages')) {
-    return true;
-  }
-
-  // 3. Middleware, proxy, or instrumentation: match only at repository root or directly under src
-  // (e.g. middleware.ts, proxy.ts, src/middleware.ts, src/instrumentation.ts)
-  const isRootOrSrc =
-    segments.length === 1 || (segments.length === 2 && segments[0] === 'src');
-  if (isRootOrSrc && ['middleware', 'proxy', 'instrumentation'].includes(baseName)) {
-    return true;
-  }
-
-  // 4. Configuration files (*.config.* or standard root configs)
+  // Configuration files (*.config.* or standard root configs)
   if (fileName.includes('.config.')) {
     return true;
   }
   if (
-    fileName.startsWith('next.config') ||
-    fileName.startsWith('vite.config') ||
-    fileName.startsWith('tailwind.config') ||
-    fileName.startsWith('postcss.config') ||
+    fileName.startsWith('tsconfig') ||
     fileName.startsWith('eslint.config') ||
     fileName.startsWith('prettier.config') ||
-    fileName.startsWith('tsconfig') ||
-    fileName.startsWith('jest.config') ||
+    fileName.startsWith('vite.config') ||
     fileName.startsWith('vitest.config') ||
+    fileName.startsWith('jest.config') ||
     fileName.startsWith('webpack.config') ||
     fileName.startsWith('rollup.config') ||
     fileName.startsWith('babel.config')
@@ -309,7 +319,7 @@ export function computeRepositoryInsights(data: ParserResult): RepositoryInsight
   // Leads the list per spec constraint
   // -------------------------------------------------------------
   const unimportedFiles = files
-    .filter((f) => f.fanIn === 0 && !isFrameworkReachable(f.path))
+    .filter((f) => f.fanIn === 0 && !isFrameworkReachable(f.path, data.framework, f.role))
     .sort((a, b) => b.fanOut - a.fanOut || a.path.localeCompare(b.path))
     .map((f) => ({
       path: f.path,
