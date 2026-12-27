@@ -285,8 +285,13 @@ export class ModuleResolver {
       };
     }
 
-    // 3. Relative import (starts with ./ or ../)
-    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    // 3. Relative import ('.', '..', './...', or '../...')
+    if (
+      specifier === '.' ||
+      specifier === '..' ||
+      specifier.startsWith('./') ||
+      specifier.startsWith('../')
+    ) {
       const sourceDir = path.dirname(path.resolve(this.repoRoot, sourceFile));
       const candidatePath = path.resolve(sourceDir, specifier);
       const resolved = this.tryResolveFile(candidatePath);

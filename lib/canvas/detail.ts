@@ -1,6 +1,11 @@
 import type { FileNode, ParserResult } from '@/lib/parser/types';
+import {
+  getFrameworkTaxonomy,
+  getRoleDefinition,
+  resolveFileRoleId,
+} from '@/lib/adapters/taxonomy';
 import type { FoldingResult, FoldedNodeData } from './folding';
-import { classifyFileCategory, CATEGORY_TOKENS, type FileCategory } from './categories';
+import type { FileCategory } from './categories';
 
 export interface FileKindInfo {
   categoryId: string;
@@ -40,6 +45,7 @@ export interface FolderDetailData {
 export interface RepoSummaryData {
   name: string;
   framework: string;
+  frameworkId: string;
   fileCount: number;
   importCount: number;
   routeCount: number;
@@ -49,70 +55,26 @@ export interface RepoSummaryData {
 }
 
 /**
- * Identifies the kind of a file and whether it was matched by a recognized convention.
- * Pure function.
+ * Identifies the concrete role of a file within the detected framework taxonomy.
+ * Pure function over parser/adapter output.
  */
-export function identifyFileKind(filePath: string): FileKindInfo {
-  const categoryId = classifyFileCategory(filePath);
-  const token = CATEGORY_TOKENS[categoryId];
-  const isConvention = categoryId !== 'core';
+export function identifyFileKind(
+  filePath: string,
+  framework?: string | null,
+  assignedRole?: string | null
+): FileKindInfo {
+  const roleId = resolveFileRoleId(
+    { path: filePath, role: assignedRole ?? undefined },
+    framework
+  );
+  const roleDef = getRoleDefinition(framework, roleId);
 
   return {
-    categoryId,
-    name: token?.name ?? (isConvention ? categoryId : 'Core Logic (No convention)'),
-    color: token?.color ?? '#71717a',
-    isConvention,
+    categoryId: roleDef.id,
+    name: roleDef.name,
+    color: roleDef.color,
+    isConvention: !roleDef.isGeneric,
   };
-}
-
-/**
- * Detects framework from repository files and external package dependencies.
- * Follows principle: Absent beats approximate.
- */
-export function detectFramework(
-  files: readonly FileNode[],
-  externalPackages: readonly string[] = []
-): string {
-  // Check explicit Next.js dependencies or standard app/pages directory layouts
-  const hasNextPackage = externalPackages.some(
-    (pkg) => pkg === 'next' || pkg.startsWith('@next/') || pkg.startsWith('@trpc/next')
-  );
-  const hasNextAppOrPages = files.some(
-    (f) =>
-      f.path.startsWith('app/') ||
-      f.path.startsWith('pages/') ||
-      f.path.includes('/app-dir/') ||
-      f.path.endsWith('next.config.js') ||
-      f.path.endsWith('next.config.mjs') ||
-      f.path.endsWith('next.config.ts')
-  );
-
-  if (hasNextPackage || hasNextAppOrPages) {
-    return 'Next.js';
-  }
-
-  // Check Remix
-  if (
-    externalPackages.some((pkg) => pkg.includes('remix')) ||
-    files.some((f) => f.path.includes('remix.config'))
-  ) {
-    return 'Remix';
-  }
-
-  // Check Astro
-  if (
-    externalPackages.some((pkg) => pkg.includes('astro')) ||
-    files.some((f) => f.path.includes('astro.config'))
-  ) {
-    return 'Astro';
-  }
-
-  // Check React without meta-framework
-  if (externalPackages.some((pkg) => pkg === 'react' || pkg === 'react-dom')) {
-    return 'React';
-  }
-
-  return 'None (Library)';
 }
 
 /**
@@ -124,38 +86,30 @@ export function computeRepoSummary(
   repositoryName = 'Repository'
 ): RepoSummaryData {
   const fileCount = data.files.length;
-  // Total import declarations recorded during AST extraction
   const importCount = data.coverage?.imports?.total ?? data.edges.length;
+  const routeCount = data.routes?.length ?? 0;
 
-  // Approximate routes are refused per project rules: show 0 if not fully recoverable
-  const routeCount = 0;
+  const taxonomy = getFrameworkTaxonomy(data.framework);
 
-  // Count files where no architectural convention matched (classified into core)
   let unidentifiedCount = 0;
   for (const f of data.files) {
-    if (!identifyFileKind(f.path).isConvention) {
+    if (!identifyFileKind(f.path, taxonomy.id, f.role).isConvention) {
       unidentifiedCount++;
     }
   }
 
-  const framework = detectFramework(
-    data.files,
-    data.coverage?.externalPackages ?? []
-  );
-
-  // Ranked list 1: What the rest of the repository leans on most (fanIn > 0, highest first)
   const mostDependedFiles = data.files
     .filter((f) => f.fanIn > 0)
     .sort((a, b) => b.fanIn - a.fanIn || b.fanOut - a.fanOut || a.path.localeCompare(b.path));
 
-  // Ranked list 2: Files nothing imports at all, where reading starts (fanIn === 0)
   const readingStartFiles = data.files
     .filter((f) => f.fanIn === 0)
     .sort((a, b) => b.fanOut - a.fanOut || a.path.localeCompare(b.path));
 
   return {
     name: repositoryName,
-    framework,
+    framework: taxonomy.displayName,
+    frameworkId: taxonomy.id,
     fileCount,
     importCount,
     routeCount,
@@ -185,7 +139,6 @@ export function computeFileDetail(
     fileMap.set(f.path, f);
   }
 
-  // Dependencies: files this file imports (outgoing edges)
   const dependencyTargetPaths = Array.from(
     new Set(
       data.edges
@@ -196,7 +149,7 @@ export function computeFileDetail(
 
   const dependencies: ConnectedFileItem[] = dependencyTargetPaths.map((targetPath) => {
     const targetFile = fileMap.get(targetPath);
-    const kind = identifyFileKind(targetPath);
+    const kind = identifyFileKind(targetPath, data.framework, targetFile?.role);
     const nodeId = folding.fileToNodeId.get(targetPath);
     const fileName = targetPath.includes('/')
       ? targetPath.slice(targetPath.lastIndexOf('/') + 1)
@@ -212,7 +165,6 @@ export function computeFileDetail(
     };
   });
 
-  // Dependents: files that import this file (incoming edges)
   const dependentSourcePaths = Array.from(
     new Set(
       data.edges
@@ -223,7 +175,7 @@ export function computeFileDetail(
 
   const dependents: ConnectedFileItem[] = dependentSourcePaths.map((sourcePath) => {
     const sourceFile = fileMap.get(sourcePath);
-    const kind = identifyFileKind(sourcePath);
+    const kind = identifyFileKind(sourcePath, data.framework, sourceFile?.role);
     const nodeId = folding.fileToNodeId.get(sourcePath);
     const fileName = sourcePath.includes('/')
       ? sourcePath.slice(sourcePath.lastIndexOf('/') + 1)
@@ -241,7 +193,7 @@ export function computeFileDetail(
 
   return {
     file,
-    kind: identifyFileKind(file.path),
+    kind: identifyFileKind(file.path, data.framework, file.role),
     nodeId: folding.fileToNodeId.get(filePath) ?? '',
     dependencies,
     dependents,
@@ -249,61 +201,46 @@ export function computeFileDetail(
 }
 
 /**
- * Derives category breakdown and file list for a selected folder node.
- * Pure function.
+ * Derives role breakdown and file list for a selected folder node,
+ * ordered strictly in the framework's fixed reading order.
  */
 export function computeFolderDetail(
   nodeId: string,
-  folding: FoldingResult
+  folding: FoldingResult,
+  framework?: string | null
 ): FolderDetailData | null {
   const node = folding.nodeMap.get(nodeId);
   if (!node) {
     return null;
   }
 
+  const taxonomy = getFrameworkTaxonomy(framework);
   const categoryGroupsMap = new Map<string, FileNode[]>();
+
   for (const f of node.files) {
-    const catId = classifyFileCategory(f.path);
-    const existing = categoryGroupsMap.get(catId);
+    const roleId = resolveFileRoleId(f, taxonomy.id);
+    const existing = categoryGroupsMap.get(roleId);
     if (existing) {
       existing.push(f);
     } else {
-      categoryGroupsMap.set(catId, [f]);
+      categoryGroupsMap.set(roleId, [f]);
     }
   }
 
-  const standardOrder = ['components', 'adapters', 'core', 'types', 'tests'];
   const groups: FolderCategoryGroup[] = [];
 
-  for (const catId of standardOrder) {
-    const files = categoryGroupsMap.get(catId);
+  for (const role of taxonomy.roles) {
+    const files = categoryGroupsMap.get(role.id);
     if (files && files.length > 0) {
-      const token = CATEGORY_TOKENS[catId];
       groups.push({
         category: {
-          id: catId,
-          name: token?.name ?? catId,
-          color: token?.color ?? '#71717a',
+          id: role.id,
+          name: role.name,
+          color: role.color,
           count: files.length,
         },
         count: files.length,
-        files: files.sort((a, b) => a.path.localeCompare(b.path)),
-      });
-    }
-  }
-
-  // Any remaining categories
-  for (const [catId, files] of categoryGroupsMap.entries()) {
-    if (!standardOrder.includes(catId) && files.length > 0) {
-      groups.push({
-        category: {
-          id: catId,
-          name: catId,
-          color: '#71717a',
-          count: files.length,
-        },
-        count: files.length,
-        files: files.sort((a, b) => a.path.localeCompare(b.path)),
+        files: [...files].sort((a, b) => a.path.localeCompare(b.path)),
       });
     }
   }

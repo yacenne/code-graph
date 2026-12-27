@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { DEFAULT_ADAPTERS } from '@/lib/adapters';
 import { computeCoveragePercent, parseRepository } from '@/lib/parser';
 import type { ParserResult } from '@/lib/parser/types';
 import {
@@ -93,8 +94,9 @@ export async function executeAnalysisStages(
       }
     );
 
-    // Stage 2 & 3: select -> parse (via standalone parser)
+    // Stage 2 & 3: select -> parse (via standalone parser + ordered framework adapters)
     const parserResult = await parseRepository(tempDir, {
+      adapters: DEFAULT_ADAPTERS,
       onStage: async (parserStage, message) => {
         await emitStage(parserStage, message);
       },

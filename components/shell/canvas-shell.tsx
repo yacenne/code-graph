@@ -5,9 +5,11 @@ import { useRouter } from "next/navigation";
 import { Header } from "./header";
 import { CanvasView } from "@/components/canvas/canvas-view";
 import { CoverageBanner } from "@/components/canvas/coverage-banner";
+import { RoutesTable } from "@/components/canvas/routes-table";
 import { DetailPane } from "./detail-pane";
 import type { ParserResult } from "@/lib/parser/types";
 import type { FileCategory } from "@/lib/canvas/categories";
+import { getFrameworkTaxonomy } from "@/lib/adapters/taxonomy";
 import { foldRepository } from "@/lib/canvas/folding";
 import type { SelectionState, HoverTarget } from "@/lib/canvas/layout";
 import type { OrganizationSummary } from "@/lib/auth/org";
@@ -45,7 +47,11 @@ export function CanvasShell({
   const [hoveredTarget, setHoveredTarget] = useState<HoverTarget | null>(null);
   const [activeTab, setActiveTab] = useState<"structure" | "explanation">("structure");
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [activeCenterView, setActiveCenterView] = useState<"map" | "routes">("map");
   const [isRerunning, setIsRerunning] = useState(false);
+
+  const routes = data.routes ?? [];
+  const frameworkTaxonomy = getFrameworkTaxonomy(data.framework);
 
   const handleRerun = useCallback(async () => {
     const repoUrl = analysis.projects?.repo_url;
@@ -70,6 +76,7 @@ export function CanvasShell({
 
   const handleCategoryClick = useCallback((categoryId: string) => {
     setSelectedCategoryId((prev) => (prev === categoryId ? null : categoryId));
+    setActiveCenterView("map");
   }, []);
 
   // Clicking a file path in the detail pane selects it and opens its containing panel if needed
@@ -93,6 +100,14 @@ export function CanvasShell({
       });
     },
     [folding.fileToNodeId]
+  );
+
+  const handleOpenFileOnMap = useCallback(
+    (filePath: string) => {
+      handleSelectFile(filePath);
+      setActiveCenterView("map");
+    },
+    [handleSelectFile]
   );
 
   const handleSelectNode = useCallback((nodeId: string) => {
@@ -207,11 +222,37 @@ export function CanvasShell({
         >
           {/* Canvas Subheader / Status Bar */}
           <div className="flex h-8 items-center justify-between border-b border-surface-border px-3 text-[11px] font-mono uppercase tracking-wider text-muted-text bg-surface/40">
-            <div className="flex items-center gap-2">
-              <span>Canvas</span>
+            <div className="flex items-center gap-3">
+              <div className="flex items-center rounded border border-surface-border bg-surface-subtle p-0.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setActiveCenterView("map")}
+                  className={`px-2 py-0.5 rounded-xs cursor-pointer transition-colors ${
+                    activeCenterView === "map"
+                      ? "bg-surface text-foreground font-semibold shadow-2xs"
+                      : "text-muted-text hover:text-foreground"
+                  }`}
+                >
+                  Map
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveCenterView("routes")}
+                  className={`px-2 py-0.5 rounded-xs cursor-pointer transition-colors tabular-nums ${
+                    activeCenterView === "routes"
+                      ? "bg-surface text-foreground font-semibold shadow-2xs"
+                      : "text-muted-text hover:text-foreground"
+                  }`}
+                >
+                  Routes ({routes.length})
+                </button>
+              </div>
               <span className="text-surface-border">/</span>
               <span className="text-foreground lowercase font-semibold">
                 {repositoryName}
+              </span>
+              <span className="rounded border border-surface-border bg-surface-subtle px-1.5 py-0.5 text-[9px] text-foreground normal-case">
+                {frameworkTaxonomy.displayName}
               </span>
             </div>
             <div className="flex items-center gap-3 text-[10px] tabular-nums">
@@ -231,21 +272,35 @@ export function CanvasShell({
             coverage={data.coverage}
           />
 
-          {/* Canvas Viewport */}
-          <div className="flex-1 relative overflow-hidden">
-            <CanvasView
-              data={data}
-              folding={folding}
-              selection={selection}
-              onSelectionChange={setSelection}
-              openNodeIds={openNodeIds}
-              onOpenNodeIdsChange={setOpenNodeIds}
-              hoveredTarget={hoveredTarget}
-              onHoverTargetChange={handleHoverTargetChange}
-              selectedCategoryId={selectedCategoryId}
-              onSelectFile={handleSelectFile}
-              onSelectNode={handleSelectNode}
-            />
+          {/* Center Viewport: Map or Extracted Routes Table */}
+          <div className="flex-1 relative overflow-hidden flex flex-col">
+            {activeCenterView === "routes" ? (
+              <RoutesTable
+                routes={routes}
+                frameworkDisplayName={frameworkTaxonomy.displayName}
+                selectedFilePath={
+                  selection?.type === "file" ? selection.path ?? null : null
+                }
+                repoUrl={analysis.projects?.repo_url ?? null}
+                gitRef={analysis.commit_hash ?? analysis.branch ?? null}
+                onSelectFile={handleSelectFile}
+                onOpenOnMap={handleOpenFileOnMap}
+              />
+            ) : (
+              <CanvasView
+                data={data}
+                folding={folding}
+                selection={selection}
+                onSelectionChange={setSelection}
+                openNodeIds={openNodeIds}
+                onOpenNodeIdsChange={setOpenNodeIds}
+                hoveredTarget={hoveredTarget}
+                onHoverTargetChange={handleHoverTargetChange}
+                selectedCategoryId={selectedCategoryId}
+                onSelectFile={handleSelectFile}
+                onSelectNode={handleSelectNode}
+              />
+            )}
           </div>
         </main>
 
@@ -258,6 +313,7 @@ export function CanvasShell({
           onSelectFile={handleSelectFile}
           onSelectNode={handleSelectNode}
           onDeselect={handleDeselect}
+          onOpenRoutes={() => setActiveCenterView("routes")}
           hoveredTarget={hoveredTarget}
           onHoverTargetChange={handleHoverTargetChange}
           activeTab={activeTab}

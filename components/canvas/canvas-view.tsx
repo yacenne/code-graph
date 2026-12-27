@@ -83,8 +83,15 @@ function CanvasViewInner({
 
   // 3. Compute deterministic layout and node/edge models
   const { nodes: rawNodes, edges: rawEdges } = useMemo(() => {
-    return computeGraphLayout(folding, openNodeIds, selection, hoveredTarget, selectedCategoryId);
-  }, [folding, openNodeIds, selection, hoveredTarget, selectedCategoryId]);
+    return computeGraphLayout(
+      folding,
+      openNodeIds,
+      selection,
+      hoveredTarget,
+      selectedCategoryId,
+      data.framework
+    );
+  }, [folding, openNodeIds, selection, hoveredTarget, selectedCategoryId, data.framework]);
 
   // Refit constraint: "Opening a folder refits the view so the new panel is visible.
   // Refitting on open may only ever zoom out, never in."

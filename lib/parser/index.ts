@@ -2,15 +2,20 @@ import * as path from 'node:path';
 import type {
   CoverageReport,
   Edge,
+  ExtractedRoute,
   ImportCoverage,
   ParserOptions,
   ParserResult,
   ReExportCoverage,
   UnresolvedImport,
 } from './types';
-import { fallbackAdapter } from './adapter';
+import {
+  fallbackAdapter,
+  type AdapterContext,
+  type FrameworkAdapter,
+} from './adapter';
 import { walkRepository } from './walker';
-import { extractRepositoryImports } from './extractor';
+import { extractRepositoryModules } from './extractor';
 import { ModuleResolver } from './resolver';
 import {
   computeFanMetrics,
@@ -36,15 +41,6 @@ export async function parseRepository(
   options?: ParserOptions
 ): Promise<ParserResult> {
   const absoluteRoot = path.resolve(repoPath);
-  const adapter = options?.adapter ?? fallbackAdapter;
-
-  // Adapter can optionally inspect or validate repository
-  if (adapter.matches) {
-    const isMatched = await adapter.matches(absoluteRoot);
-    if (!isMatched) {
-      // Still proceeds with fallback behavior
-    }
-  }
 
   // 1. Walk repository structurally (select stage)
   await options?.onStage?.('select', 'Selecting TypeScript and JavaScript modules...');
@@ -59,12 +55,12 @@ export async function parseRepository(
 
   const parsedFilePathsSet = new Set(parsedNodes.map((n) => n.path));
 
-  // 2. Extract AST imports, re-exports, and dynamic imports (parse stage)
+  // 2. Extract AST imports, re-exports, dynamic imports, require() calls, and CommonJS exports (parse stage)
   await options?.onStage?.(
     'parse',
     `Parsing AST imports across ${parsedNodes.length} files (${skippedFiles.length} skipped)...`
   );
-  const rawImports = extractRepositoryImports(fileContents);
+  const { rawImports, commonJsExports } = extractRepositoryModules(fileContents);
 
   // 3. Resolve imports
   const resolver = new ModuleResolver(absoluteRoot);
@@ -200,11 +196,65 @@ export async function parseRepository(
     externalPackages: Array.from(externalPackagesSet).sort(),
   };
 
-  return {
+  // 9. Adapter detection (fixed order, first match wins) and role/route extraction
+  const adapterContext: AdapterContext = {
     repoPath: absoluteRoot,
     files: filesWithMetrics,
+    fileContents,
+    externalPackages: coverage.externalPackages,
+  };
+
+  let matchedAdapter: FrameworkAdapter = fallbackAdapter;
+  const candidates: readonly FrameworkAdapter[] =
+    options?.adapters && options.adapters.length > 0
+      ? options.adapters
+      : options?.adapter
+      ? [options.adapter]
+      : [];
+
+  for (const candidate of candidates) {
+    if (await candidate.matches(adapterContext)) {
+      matchedAdapter = candidate;
+      break;
+    }
+  }
+
+  let rolesByPath: Record<string, string> = {};
+  let routes: ExtractedRoute[] = [];
+
+  if (matchedAdapter.analyze) {
+    const analyzed = await matchedAdapter.analyze(adapterContext);
+    rolesByPath = analyzed.roles;
+    routes = analyzed.routes;
+  } else {
+    for (const file of filesWithMetrics) {
+      const role = matchedAdapter.classifyFile(
+        file.path,
+        fileContents.get(file.path)
+      );
+      if (role) {
+        rolesByPath[file.path] = role;
+      }
+    }
+  }
+
+  const filesWithRoles = filesWithMetrics.map((file) => {
+    const role = rolesByPath[file.path];
+    const cjsExports = commonJsExports.get(file.path);
+    return {
+      ...file,
+      ...(role ? { role } : {}),
+      ...(cjsExports && cjsExports.length > 0 ? { exports: cjsExports } : {}),
+    };
+  });
+
+  return {
+    repoPath: absoluteRoot,
+    files: filesWithRoles,
     edges,
     coverage,
     folders,
+    framework: matchedAdapter.name,
+    routes,
   };
 }

@@ -24,6 +24,7 @@ export interface DetailPaneProps {
   onSelectFile: (filePath: string) => void;
   onSelectNode: (nodeId: string) => void;
   onDeselect: () => void;
+  onOpenRoutes?: () => void;
   hoveredTarget?: HoverTarget | null;
   onHoverTargetChange?: (target: HoverTarget | null) => void;
   activeTab: "structure" | "explanation";
@@ -38,6 +39,7 @@ export function DetailPane({
   onSelectFile,
   onSelectNode,
   onDeselect,
+  onOpenRoutes,
   hoveredTarget,
   onHoverTargetChange,
   activeTab,
@@ -59,10 +61,10 @@ export function DetailPane({
   // 3. Folder detail when node (folder) is selected
   const folderDetail = useMemo(() => {
     if (selection?.type === "node" && selection.id) {
-      return computeFolderDetail(selection.id, folding);
+      return computeFolderDetail(selection.id, folding, data.framework);
     }
     return null;
-  }, [selection, folding]);
+  }, [selection, folding, data.framework]);
 
   // Transitive walk mode for selected file: 'direct' | 'blastRadius' | 'dependencyChain'
   const [transitiveMode, setTransitiveMode] = useState<"direct" | "blastRadius" | "dependencyChain">("direct");
@@ -294,14 +296,19 @@ export function DetailPane({
                         {repoSummary.importCount}
                       </div>
                     </div>
-                    <div className="border border-surface-border rounded p-2 bg-surface-subtle/50 text-center">
+                    <button
+                      type="button"
+                      onClick={() => onOpenRoutes?.()}
+                      className="border border-surface-border rounded p-2 bg-surface-subtle/50 text-center hover:border-accent hover:bg-accent/10 transition-colors cursor-pointer"
+                      title="Open extracted routes table"
+                    >
                       <div className="text-[10px] uppercase text-muted-text">
                         Routes
                       </div>
                       <div className="text-xs font-bold text-foreground tabular-nums mt-0.5">
                         {repoSummary.routeCount}
                       </div>
-                    </div>
+                    </button>
                   </div>
 
                   {/* Files without convention count */}
@@ -329,7 +336,7 @@ export function DetailPane({
 
                   <div className="space-y-1 pt-1">
                     {repoSummary.mostDependedFiles.slice(0, 10).map((file) => {
-                      const kind = identifyFileKind(file.path);
+                      const kind = identifyFileKind(file.path, data.framework, file.role);
                       const isHovered = isFileHovered(file.path);
                       const nodeId = folding.fileToNodeId.get(file.path);
 
@@ -385,7 +392,7 @@ export function DetailPane({
 
                   <div className="space-y-1 pt-1">
                     {repoSummary.readingStartFiles.slice(0, 10).map((file) => {
-                      const kind = identifyFileKind(file.path);
+                      const kind = identifyFileKind(file.path, data.framework, file.role);
                       const isHovered = isFileHovered(file.path);
                       const nodeId = folding.fileToNodeId.get(file.path);
 
@@ -601,7 +608,7 @@ export function DetailPane({
                       <div className="space-y-1 pt-1">
                         {blastRadiusItems.map((item) => {
                           const file = fileMap.get(item.path);
-                          const kind = identifyFileKind(item.path);
+                          const kind = identifyFileKind(item.path, data.framework, file?.role);
                           const isHovered = isFileHovered(item.path);
                           const nodeId = folding.fileToNodeId.get(item.path);
 
@@ -687,7 +694,7 @@ export function DetailPane({
                       <div className="space-y-1 pt-1">
                         {dependencyChainItems.map((item) => {
                           const file = fileMap.get(item.path);
-                          const kind = identifyFileKind(item.path);
+                          const kind = identifyFileKind(item.path, data.framework, file?.role);
                           const isHovered = isFileHovered(item.path);
                           const nodeId = folding.fileToNodeId.get(item.path);
 
@@ -959,7 +966,7 @@ export function DetailPane({
 
                   <div className="space-y-1">
                     {folderDetail.node.files.map((file) => {
-                      const kind = identifyFileKind(file.path);
+                      const kind = identifyFileKind(file.path, data.framework, file.role);
                       const isHovered = isFileHovered(file.path);
 
                       return (
