@@ -10,9 +10,8 @@ import {
 } from "@/lib/supabase/analyses";
 import { createServerClient } from "@/lib/supabase/server";
 
-interface ExplainRequestBody {
-  targetType?: unknown;
-  targetKey?: unknown;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export async function POST(
@@ -29,14 +28,15 @@ export async function POST(
 
   const { id: analysisId } = await context.params;
 
-  let body: ExplainRequestBody;
+  let body: unknown;
   try {
-    body = (await request.json()) as ExplainRequestBody;
+    body = await request.json();
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
   if (
+    !isPlainObject(body) ||
     (body.targetType !== "file" && body.targetType !== "folder") ||
     typeof body.targetKey !== "string" ||
     body.targetKey.trim() === ""
@@ -48,7 +48,8 @@ export async function POST(
   }
 
   const targetType = body.targetType;
-  const targetKey = body.targetKey.trim();
+  // Preserve exact targetKey characters (including leading/trailing spaces if present)
+  const targetKey = body.targetKey;
 
   try {
     const supabase = await createServerClient();
@@ -131,12 +132,12 @@ export async function POST(
         }),
       ]);
 
-      await flushTraces();
+      const delivered = await flushTraces();
 
       return NextResponse.json({
         ...explanation,
         staleness,
-        tracing: getTracingStatus(),
+        tracing: { ...getTracingStatus(), delivered },
       });
     }
 
@@ -171,12 +172,12 @@ export async function POST(
       }),
     ]);
 
-    await flushTraces();
+    const delivered = await flushTraces();
 
     return NextResponse.json({
       ...explanation,
       staleness,
-      tracing: getTracingStatus(),
+      tracing: { ...getTracingStatus(), delivered },
     });
   } catch (err) {
     await flushTraces();

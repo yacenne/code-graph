@@ -1,5 +1,6 @@
 import type { FileNode, ParserResult } from '@/lib/parser/types';
 import {
+  AI_ROLE_DEFINITIONS,
   getFrameworkTaxonomy,
   getRoleDefinition,
   resolveFileRoleId,
@@ -229,6 +230,7 @@ export function computeFolderDetail(
   }
 
   const groups: FolderCategoryGroup[] = [];
+  const emittedIds = new Set<string>();
 
   for (const role of taxonomy.roles) {
     const files = categoryGroupsMap.get(role.id);
@@ -243,6 +245,26 @@ export function computeFolderDetail(
         count: files.length,
         files: [...files].sort((a, b) => a.path.localeCompare(b.path)),
       });
+      emittedIds.add(role.id);
+    }
+  }
+
+  for (const aiRole of AI_ROLE_DEFINITIONS) {
+    const key = aiRole.id === 'config' ? 'ai:config' : aiRole.id;
+    if (emittedIds.has(key)) continue;
+    const files = categoryGroupsMap.get(key);
+    if (files && files.length > 0) {
+      groups.push({
+        category: {
+          id: key,
+          name: aiRole.name,
+          color: aiRole.color,
+          count: files.length,
+        },
+        count: files.length,
+        files: [...files].sort((a, b) => a.path.localeCompare(b.path)),
+      });
+      emittedIds.add(key);
     }
   }
 

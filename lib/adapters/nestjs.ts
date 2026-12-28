@@ -87,6 +87,10 @@ function extractControllerPaths(args: readonly Expression[]): string[] | null {
   const arg = args[0];
   if (arg.getKind() === SyntaxKind.ObjectLiteralExpression) {
     const obj = arg.asKindOrThrow(SyntaxKind.ObjectLiteralExpression);
+    // Exact-or-absent: omit routes when spread properties could override options
+    if (obj.getProperties().some((p) => p.getKind() === SyntaxKind.SpreadAssignment)) {
+      return null;
+    }
     const pathProp = obj.getProperty('path');
     if (!pathProp) {
       return [''];
@@ -106,6 +110,7 @@ function extractControllerPaths(args: readonly Expression[]): string[] | null {
 function resolveNestDecoratorImports(sourceFile: SourceFile): Map<string, string> {
   // Maps local identifier -> canonical Nest decorator name from @nestjs/common
   const localToNestName = new Map<string, string>();
+  const conflictingImports = new Set<string>();
   let sawNestCommonImport = false;
 
   for (const decl of sourceFile.getImportDeclarations()) {
@@ -116,16 +121,31 @@ function resolveNestDecoratorImports(sourceFile: SourceFile): Map<string, string
         const alias = named.getAliasNode()?.getText() ?? importedName;
         localToNestName.set(alias, importedName);
       }
+    } else {
+      const defaultImport = decl.getDefaultImport();
+      if (defaultImport) conflictingImports.add(defaultImport.getText());
+      const nsImport = decl.getNamespaceImport();
+      if (nsImport) conflictingImports.add(nsImport.getText());
+      for (const named of decl.getNamedImports()) {
+        const localName = named.getAliasNode()?.getText() ?? named.getName();
+        conflictingImports.add(localName);
+      }
     }
   }
 
   if (!sawNestCommonImport) {
-    // Allow standard names only if there is no conflicting import
-    localToNestName.set('Controller', 'Controller');
-    for (const dec of Object.keys(NEST_HTTP_DECORATORS)) {
-      localToNestName.set(dec, dec);
+    // Allow standard names only if not imported from a conflicting module
+    if (!conflictingImports.has('Controller')) {
+      localToNestName.set('Controller', 'Controller');
     }
-    localToNestName.set('RequestMapping', 'RequestMapping');
+    for (const dec of Object.keys(NEST_HTTP_DECORATORS)) {
+      if (!conflictingImports.has(dec)) {
+        localToNestName.set(dec, dec);
+      }
+    }
+    if (!conflictingImports.has('RequestMapping')) {
+      localToNestName.set('RequestMapping', 'RequestMapping');
+    }
   }
 
   return localToNestName;
@@ -139,6 +159,10 @@ function extractRequestMapping(
   if (arg.getKind() !== SyntaxKind.ObjectLiteralExpression) return null;
 
   const obj = arg.asKindOrThrow(SyntaxKind.ObjectLiteralExpression);
+  // Exact-or-absent: omit routes when spread properties could override method or path
+  if (obj.getProperties().some((p) => p.getKind() === SyntaxKind.SpreadAssignment)) {
+    return null;
+  }
   const methodProp = obj.getProperty('method');
   if (!methodProp || methodProp.getKind() !== SyntaxKind.PropertyAssignment) {
     return null;
@@ -319,7 +343,11 @@ export const nestjsAdapter: FrameworkAdapter = {
 
       if (role !== 'tests') {
         const content = context.fileContents.get(file.path) ?? '';
-        if (role === 'controllers' || content.includes('@Controller')) {
+        if (
+          role === 'controllers' ||
+          content.includes('@Controller') ||
+          content.includes('@nestjs/common')
+        ) {
           const sourceFile = astProject.createSourceFile(file.path, content, {
             overwrite: true,
           });

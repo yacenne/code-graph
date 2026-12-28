@@ -23,20 +23,20 @@ export function RoutesTable({
   onOpenOnMap,
 }: RoutesTableProps) {
   const [query, setQuery] = useState("");
-  const [methodFilter, setMethodFilter] = useState<string>("ALL");
+  const [methodFilter, setMethodFilter] = useState<string | null>(null);
 
   const availableMethods = useMemo(() => {
     const set = new Set<string>();
     for (const r of routes) {
       set.add(r.method);
     }
-    return ["ALL", ...Array.from(set).sort()];
+    return Array.from(set).sort();
   }, [routes]);
 
   const filteredRoutes = useMemo(() => {
     const q = query.trim().toLowerCase();
     return routes.filter((route) => {
-      if (methodFilter !== "ALL" && route.method !== methodFilter) {
+      if (methodFilter !== null && route.method !== methodFilter) {
         return false;
       }
       if (!q) return true;
@@ -102,6 +102,17 @@ export function RoutesTable({
         </div>
 
         <div className="flex items-center gap-1 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setMethodFilter(null)}
+            className={`px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors ${
+              methodFilter === null
+                ? "bg-accent text-accent-foreground border-accent"
+                : "bg-surface-subtle border-surface-border text-muted-text hover:text-foreground"
+            }`}
+          >
+            All
+          </button>
           {availableMethods.map((method) => {
             const isActive = methodFilter === method;
             return (
@@ -155,8 +166,7 @@ export function RoutesTable({
                 return (
                   <tr
                     key={rowKey}
-                    onClick={() => onSelectFile(route.filePath)}
-                    className={`cursor-pointer transition-colors ${
+                    className={`transition-colors ${
                       isSelected
                         ? "bg-accent/12 text-foreground"
                         : "hover:bg-surface-subtle/60 text-foreground"
@@ -168,18 +178,29 @@ export function RoutesTable({
                       </span>
                     </td>
                     <td className="py-1.5 px-3 align-middle font-semibold text-[11px] text-foreground break-all">
-                      {route.path}
+                      <button
+                        type="button"
+                        onClick={() => onSelectFile(route.filePath)}
+                        className="text-left hover:text-accent hover:underline focus:outline-none focus:underline cursor-pointer break-all"
+                        title={`Inspect ${route.filePath} in detail pane`}
+                      >
+                        {route.path}
+                      </button>
                     </td>
                     <td className="py-1.5 px-3 align-middle text-[11px] text-muted-text break-all">
-                      <span>{route.filePath}</span>
-                      {route.line ? (
-                        <span className="text-muted-text/70">:{route.line}</span>
-                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => onSelectFile(route.filePath)}
+                        className="text-left hover:text-accent hover:underline focus:outline-none focus:underline cursor-pointer break-all"
+                        title={`Inspect ${route.filePath} in detail pane`}
+                      >
+                        <span>{route.filePath}</span>
+                        {route.line ? (
+                          <span className="text-muted-text/70">:{route.line}</span>
+                        ) : null}
+                      </button>
                     </td>
-                    <td
-                      className="py-1.5 px-3 align-middle text-right whitespace-nowrap"
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    <td className="py-1.5 px-3 align-middle text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"

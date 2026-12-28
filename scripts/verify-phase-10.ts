@@ -150,34 +150,43 @@ async function main(): Promise<void> {
     }
   );
   const probeOut = await runProbe({ probe: "phase-10" });
-  await flushTraces();
+  const delivered = await flushTraces();
   assert(probeOut.explain.length > 0, "Explain model returned empty response");
   assert(probeOut.classify.length > 0, "Classify model returned empty response");
+  if (tracing.configured) {
+    assert(delivered, "LangSmith trace delivery failed while tracing is configured");
+  }
   console.log(
-    `   PASS: Live Gemini calls succeeded (explain="${probeOut.explain.slice(0, 30)}", classify="${probeOut.classify.slice(0, 40)}")`
+    `   PASS: Live Gemini calls succeeded (explain="${probeOut.explain.slice(0, 30)}", classify="${probeOut.classify.slice(0, 40)}", traceDelivered=${delivered})`
   );
 
-  // 5. Check whether Phase 10 DB migration is applied
-  if (process.env.SUPABASE_SECRET_KEY) {
-    const { createAdminClient } = await import("@/lib/supabase/admin");
-    const admin = createAdminClient();
-    const { error: expErr } = await admin
+  // 5. Verify Phase 8 + Phase 10 DB migrations are applied (fail loudly if unverified or missing)
+  assert(
+    process.env.SUPABASE_SECRET_KEY,
+    "SUPABASE_SECRET_KEY is required to verify Supabase schema readiness"
+  );
+  const { createAdminClient } = await import("@/lib/supabase/admin");
+  const admin = createAdminClient();
+  const [analysesRes, routesRes, expRes, roleRes] = await Promise.all([
+    admin.from("analyses").select("id, framework").limit(1),
+    admin.from("routes").select("id, line").limit(1),
+    admin
       .from("explanations")
       .select("id, target_type, target_key, content_hash, model")
-      .limit(1);
-    const { error: roleErr } = await admin
+      .limit(1),
+    admin
       .from("file_roles")
       .select("id, source, content_hash, model")
-      .limit(1);
+      .limit(1),
+  ]);
 
-    if (expErr || roleErr) {
-      console.log(
-        `5. MIGRATION PENDING: Apply supabase/migrations/20261227000000_phase_10_explanations.sql (${expErr?.message ?? roleErr?.message})`
-      );
-    } else {
-      console.log("5. PASS: Phase 10 Supabase schema columns are present");
-    }
-  }
+  const schemaError =
+    analysesRes.error ?? routesRes.error ?? expRes.error ?? roleRes.error;
+  assert(
+    !schemaError,
+    `Supabase schema check failed (apply pending migrations): ${schemaError?.message}`
+  );
+  console.log("5. PASS: Phase 8 + Phase 10 Supabase schema columns are present");
 
   console.log("\n========================================================");
   console.log("Phase 10 Verification: ALL CODE CHECKS PASSED");

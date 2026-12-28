@@ -4,10 +4,8 @@ import { checkAnalysisStaleness } from "@/lib/ai/github-content";
 import { getAnalysisById } from "@/lib/supabase/analyses";
 import { createServerClient } from "@/lib/supabase/server";
 
-interface StalenessRequestBody {
-  targetType?: unknown;
-  targetKey?: unknown;
-  expectedFileHash?: unknown;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export async function POST(
@@ -24,17 +22,20 @@ export async function POST(
 
   const { id: analysisId } = await context.params;
 
-  let body: StalenessRequestBody;
+  let body: unknown;
   try {
-    body = (await request.json()) as StalenessRequestBody;
+    body = await request.json();
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
   if (
+    !isPlainObject(body) ||
     (body.targetType !== "file" && body.targetType !== "folder") ||
     typeof body.targetKey !== "string" ||
-    body.targetKey.trim() === ""
+    body.targetKey.trim() === "" ||
+    (body.expectedFileHash !== undefined &&
+      typeof body.expectedFileHash !== "string")
   ) {
     return NextResponse.json(
       { error: "Expected targetType and targetKey." },
@@ -53,7 +54,8 @@ export async function POST(
     branch: analysis.branch,
     analyzedCommit: analysis.commit_hash,
     targetType: body.targetType,
-    targetKey: body.targetKey.trim(),
+    // Preserve exact targetKey characters
+    targetKey: body.targetKey,
     expectedFileHash:
       typeof body.expectedFileHash === "string"
         ? body.expectedFileHash

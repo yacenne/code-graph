@@ -13,6 +13,16 @@ export interface FetchedFileContent {
   hash: string;
 }
 
+export class GitHubFetchError extends Error {
+  constructor(
+    message: string,
+    public readonly status?: number
+  ) {
+    super(message);
+    this.name = "GitHubFetchError";
+  }
+}
+
 export interface StalenessResult {
   checked: boolean;
   isStale: boolean;
@@ -49,8 +59,9 @@ export async function fetchGitHubFileContent(
   });
 
   if (!res.ok) {
-    throw new Error(
-      `Could not fetch "${filePath}" at ref "${ref.slice(0, 7)}" (HTTP ${res.status}).`
+    throw new GitHubFetchError(
+      `Could not fetch "${filePath}" at ref "${ref.slice(0, 7)}" (HTTP ${res.status}).`,
+      res.status
     );
   }
 
@@ -139,9 +150,9 @@ export async function checkAnalysisStaleness(params: {
           targetKey
         );
         fileChanged = latestFile.hash !== expectedFileHash;
-      } catch {
-        // File removed, renamed, or unreadable at latest commit
-        fileChanged = true;
+      } catch (err) {
+        // Only treat confirmed 404 removal/rename as a file change; transient 429/5xx/timeouts stay unknown
+        fileChanged = err instanceof GitHubFetchError && err.status === 404;
       }
     } else if (targetType === "folder") {
       try {

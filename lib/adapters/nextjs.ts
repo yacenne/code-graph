@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { Project, SyntaxKind, type SourceFile } from 'ts-morph';
 import type {
   AdapterAnalysisResult,
@@ -85,6 +87,94 @@ function detectPagesRootPrefix(paths: readonly string[]): 'pages/' | 'src/pages/
   return null;
 }
 
+function hasPrivateAppFolder(relativePath: string, appPrefix: string): boolean {
+  const subPath = relativePath.slice(appPrefix.length);
+  const parts = subPath.split('/');
+  // Check folder segments (excluding the file name)
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i].startsWith('_')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Inspects next.config.* for a static `pageExtensions` array.
+ * Returns null if `pageExtensions` is not configured (use default extensions),
+ * the literal extension strings when statically recoverable, or 'unrecoverable'
+ * if configured dynamically so affected Pages Router routes are omitted.
+ */
+function extractConfiguredPageExtensions(
+  repoPath: string
+): string[] | 'unrecoverable' | null {
+  for (const name of NEXT_CONFIG_FILES) {
+    const fullPath = path.join(repoPath, name);
+    if (!fs.existsSync(fullPath)) continue;
+
+    let raw: string;
+    try {
+      raw = fs.readFileSync(fullPath, 'utf-8');
+    } catch {
+      return 'unrecoverable';
+    }
+
+    if (!raw.includes('pageExtensions')) {
+      continue;
+    }
+
+    try {
+      const proj = new Project({
+        useInMemoryFileSystem: true,
+        compilerOptions: { allowJs: true },
+      });
+      const sf = proj.createSourceFile(name, raw, { overwrite: true });
+      const props = sf
+        .getDescendantsOfKind(SyntaxKind.PropertyAssignment)
+        .filter((p) => {
+          const propName = p.getNameNode().getText().replace(/^['"]|['"]$/g, '');
+          return propName === 'pageExtensions';
+        });
+
+      if (props.length === 0) {
+        return 'unrecoverable';
+      }
+      if (props.length > 1) {
+        return 'unrecoverable';
+      }
+
+      const init = props[0].getInitializer();
+      if (!init || init.getKind() !== SyntaxKind.ArrayLiteralExpression) {
+        return 'unrecoverable';
+      }
+
+      const elements = init.asKindOrThrow(SyntaxKind.ArrayLiteralExpression).getElements();
+      const extensions: string[] = [];
+      for (const el of elements) {
+        const k = el.getKind();
+        if (k === SyntaxKind.StringLiteral) {
+          const val = el.asKindOrThrow(SyntaxKind.StringLiteral).getLiteralText().replace(/^\.+/, '');
+          if (val) extensions.push(val);
+        } else if (k === SyntaxKind.NoSubstitutionTemplateLiteral) {
+          const val = el
+            .asKindOrThrow(SyntaxKind.NoSubstitutionTemplateLiteral)
+            .getLiteralText()
+            .replace(/^\.+/, '');
+          if (val) extensions.push(val);
+        } else {
+          return 'unrecoverable';
+        }
+      }
+
+      return extensions.length > 0 ? extensions : 'unrecoverable';
+    } catch {
+      return 'unrecoverable';
+    }
+  }
+
+  return null;
+}
+
 /**
  * Derives an App Router URL pattern from a relative path under appPrefix.
  * Returns null when the segment structure uses parallel slots (@slot) or
@@ -109,8 +199,8 @@ function deriveAppRouterUrl(relativePath: string, appPrefix: string): string | n
       return null;
     }
 
-    // Route groups (auth) are stripped from URLs without altering pattern accuracy
-    if (/^\([^.]+\)$/.test(segment)) {
+    // Route groups (auth), (v1.0), etc. are stripped from URLs
+    if (/^\(.+\)$/.test(segment)) {
       continue;
     }
 
@@ -120,7 +210,31 @@ function deriveAppRouterUrl(relativePath: string, appPrefix: string): string | n
   return normalizeRoutePath(urlSegments);
 }
 
-function derivePagesRouterUrl(relativePath: string, pagesPrefix: string): string | null {
+const DEFAULT_PAGE_EXTENSIONS = ['tsx', 'ts', 'jsx', 'js'];
+
+function stripConfiguredExtension(
+  fileName: string,
+  extensions: readonly string[]
+): string | null {
+  const sorted = [...extensions].sort((a, b) => b.length - a.length);
+  for (const ext of sorted) {
+    const suffix = `.${ext}`;
+    if (fileName.endsWith(suffix) && fileName.length > suffix.length) {
+      return fileName.slice(0, -suffix.length);
+    }
+  }
+  return null;
+}
+
+function derivePagesRouterUrl(
+  relativePath: string,
+  pagesPrefix: string,
+  configuredExtensions: string[] | 'unrecoverable' | null
+): string | null {
+  if (configuredExtensions === 'unrecoverable') {
+    return null;
+  }
+
   const subPath = relativePath.slice(pagesPrefix.length);
   if (subPath.startsWith('api/')) {
     return null;
@@ -130,7 +244,11 @@ function derivePagesRouterUrl(relativePath: string, pagesPrefix: string): string
   const last = parts.pop();
   if (!last) return null;
 
-  const base = last.replace(/\.[^.]+$/, '');
+  const activeExtensions = configuredExtensions ?? DEFAULT_PAGE_EXTENSIONS;
+  const base = stripConfiguredExtension(last, activeExtensions);
+  if (base === null) {
+    return null;
+  }
   if (PAGES_ROUTER_SPECIAL_BASENAMES.has(base)) {
     return null;
   }
@@ -222,7 +340,9 @@ export const nextjsAdapter: FrameworkAdapter = {
 
     if (isTestFile(relativePath)) return 'tests';
 
-    const inApp = lower.startsWith('app/') || lower.startsWith('src/app/');
+    const inApp =
+      (lower.startsWith('app/') && !hasPrivateAppFolder(lower, 'app/')) ||
+      (lower.startsWith('src/app/') && !hasPrivateAppFolder(lower, 'src/app/'));
     const inPages = lower.startsWith('pages/') || lower.startsWith('src/pages/');
 
     if (inApp && baseName === 'page') return 'page-routes';
@@ -273,6 +393,9 @@ export const nextjsAdapter: FrameworkAdapter = {
     const paths = context.files.map((f) => f.path);
     const appPrefix = detectAppRootPrefix(paths);
     const pagesPrefix = detectPagesRootPrefix(paths);
+    const configuredPageExtensions = pagesPrefix
+      ? extractConfiguredPageExtensions(context.repoPath)
+      : null;
 
     const astProject = new Project({
       useInMemoryFileSystem: true,
@@ -302,8 +425,8 @@ export const nextjsAdapter: FrameworkAdapter = {
         continue;
       }
 
-      // 1. App Router conventions
-      if (appPrefix && rel.startsWith(appPrefix)) {
+      // 1. App Router conventions (excluding underscore-prefixed private folders)
+      if (appPrefix && rel.startsWith(appPrefix) && !hasPrivateAppFolder(rel, appPrefix)) {
         if (baseName === 'page') {
           roles[rel] = 'page-routes';
           const url = deriveAppRouterUrl(rel, appPrefix);
@@ -351,10 +474,23 @@ export const nextjsAdapter: FrameworkAdapter = {
           continue;
         }
 
-        roles[rel] = 'page-routes';
-        const url = derivePagesRouterUrl(rel, pagesPrefix);
+        const url = derivePagesRouterUrl(
+          rel,
+          pagesPrefix,
+          configuredPageExtensions
+        );
         if (url !== null) {
+          roles[rel] = 'page-routes';
           pushRoute({ filePath: rel, method: 'GET', path: url, line: 1 });
+        } else if (configuredPageExtensions === 'unrecoverable') {
+          roles[rel] = isConfigFile(rel)
+            ? 'config'
+            : isTypeFile(rel)
+            ? 'types'
+            : 'generic';
+        } else {
+          // File under pages/ whose extension does not match configured pageExtensions
+          roles[rel] = isTypeFile(rel) ? 'types' : 'generic';
         }
         continue;
       }

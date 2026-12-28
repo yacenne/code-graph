@@ -220,8 +220,17 @@ export function normalizeExplanationText(raw: string): string {
       continue;
     }
 
-    // Remove stray single `#` tokens outside inline code
-    cleanedLines.push(line.replace(/(^|\s)#+(?=\s|$)/g, "$1"));
+    // Remove stray single `#` tokens only outside inline code spans
+    const segments = line.split(/(`[^`]+`)/g);
+    cleanedLines.push(
+      segments
+        .map((seg) =>
+          seg.startsWith("`") && seg.endsWith("`") && seg.length >= 2
+            ? seg
+            : seg.replace(/(^|\s)#+(?=\s|$)/g, "$1")
+        )
+        .join("")
+    );
   }
 
   return cleanedLines

@@ -26,11 +26,13 @@ export interface ClientExplanationEntry {
   model: string;
   contentHash: string;
   staleness?: StalenessResult;
+  traced?: boolean;
 }
 
 export interface TracingStatusInfo {
   configured: boolean;
   project: string;
+  delivered?: boolean;
 }
 
 export interface DetailPaneProps {
@@ -47,8 +49,8 @@ export interface DetailPaneProps {
   activeTab: "structure" | "explanation";
   onTabChange: (tab: "structure" | "explanation") => void;
   explanations: Record<string, ClientExplanationEntry>;
-  explainingKey: string | null;
-  explainError: string | null;
+  explainingKeys: Record<string, boolean>;
+  explainErrors: Record<string, string>;
   onExplain: (targetType: "file" | "folder", targetKey: string) => void;
   onFocusFile: (filePath: string) => void;
   onFocusFolder: (folderPath: string) => void;
@@ -72,8 +74,8 @@ export function DetailPane({
   activeTab,
   onTabChange,
   explanations,
-  explainingKey,
-  explainError,
+  explainingKeys,
+  explainErrors,
   onExplain,
   onFocusFile,
   onFocusFolder,
@@ -141,7 +143,10 @@ export function DetailPane({
     : undefined;
   const isExplainingActive =
     activeExplanationTarget !== null &&
-    explainingKey === activeExplanationTarget.cacheKey;
+    Boolean(explainingKeys[activeExplanationTarget.cacheKey]);
+  const activeExplainError = activeExplanationTarget
+    ? explainErrors[activeExplanationTarget.cacheKey]
+    : undefined;
 
   // Pure transitive walks computed instantly over edge list (2 levels deep)
   const blastRadiusItems = useMemo(() => {
@@ -331,9 +336,9 @@ export function DetailPane({
                   </div>
                 )}
 
-                {explainError && (
+                {activeExplainError && (
                   <div className="rounded border border-red-500/40 bg-red-500/10 p-2.5 text-[11px] font-sans text-red-400">
-                    {explainError}
+                    {activeExplainError}
                   </div>
                 )}
 
@@ -352,9 +357,13 @@ export function DetailPane({
                       <span>{activeExplanation.model}</span>
                       <span>
                         {activeExplanation.cached ? "cached" : "generated"}
-                        {tracingStatus.configured
+                        {!tracingStatus.configured
+                          ? " · tracing off"
+                          : activeExplanation.traced === true
                           ? ` · traced (${tracingStatus.project})`
-                          : " · tracing off"}
+                          : activeExplanation.traced === false
+                          ? " · trace delivery failed"
+                          : ""}
                       </span>
                     </div>
                   </div>

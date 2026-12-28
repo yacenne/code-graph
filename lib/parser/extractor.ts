@@ -78,20 +78,135 @@ function extractStaticObjectKeys(obj: ObjectLiteralExpression): string[] {
   return keys;
 }
 
-function isParameterShadowed(node: Node, name: string): boolean {
-  let current: Node | undefined = node.getParent();
-  while (current) {
-    if (
-      TsMorphNode.isFunctionDeclaration(current) ||
-      TsMorphNode.isFunctionExpression(current) ||
-      TsMorphNode.isArrowFunction(current) ||
-      TsMorphNode.isMethodDeclaration(current)
-    ) {
-      if (current.getParameters().some((p) => p.getName() === name)) {
-        return true;
+function collectBindingIdentifiers(bindingName: Node, out: Set<string>): void {
+  const kind = bindingName.getKind();
+  if (kind === SyntaxKind.Identifier) {
+    out.add(bindingName.getText());
+    return;
+  }
+  if (kind === SyntaxKind.ObjectBindingPattern) {
+    for (const el of bindingName.asKindOrThrow(SyntaxKind.ObjectBindingPattern).getElements()) {
+      collectBindingIdentifiers(el.getNameNode(), out);
+    }
+    return;
+  }
+  if (kind === SyntaxKind.ArrayBindingPattern) {
+    for (const el of bindingName.asKindOrThrow(SyntaxKind.ArrayBindingPattern).getElements()) {
+      if (TsMorphNode.isBindingElement(el)) {
+        collectBindingIdentifiers(el.getNameNode(), out);
       }
     }
+  }
+}
+
+function scopeDeclaresName(scope: Node, name: string): boolean {
+  if (
+    TsMorphNode.isFunctionDeclaration(scope) ||
+    TsMorphNode.isFunctionExpression(scope) ||
+    TsMorphNode.isArrowFunction(scope) ||
+    TsMorphNode.isMethodDeclaration(scope) ||
+    TsMorphNode.isConstructorDeclaration(scope) ||
+    TsMorphNode.isGetAccessorDeclaration(scope) ||
+    TsMorphNode.isSetAccessorDeclaration(scope)
+  ) {
+    if (scope.getParameters().some((p) => {
+      const names = new Set<string>();
+      collectBindingIdentifiers(p.getNameNode(), names);
+      return names.has(name);
+    })) {
+      return true;
+    }
+    if (
+      (TsMorphNode.isFunctionDeclaration(scope) ||
+        TsMorphNode.isFunctionExpression(scope)) &&
+      scope.getName() === name
+    ) {
+      return true;
+    }
+  }
+
+  if (TsMorphNode.isCatchClause(scope)) {
+    const varDecl = scope.getVariableDeclaration();
+    if (varDecl) {
+      const names = new Set<string>();
+      collectBindingIdentifiers(varDecl.getNameNode(), names);
+      if (names.has(name)) return true;
+    }
+  }
+
+  if (
+    TsMorphNode.isForStatement(scope) ||
+    TsMorphNode.isForInStatement(scope) ||
+    TsMorphNode.isForOfStatement(scope)
+  ) {
+    const init = scope.getInitializer();
+    if (init && TsMorphNode.isVariableDeclarationList(init)) {
+      const names = new Set<string>();
+      for (const decl of init.getDeclarations()) {
+        collectBindingIdentifiers(decl.getNameNode(), names);
+      }
+      if (names.has(name)) return true;
+    }
+  }
+
+  if (TsMorphNode.isSourceFile(scope) || TsMorphNode.isBlock(scope)) {
+    for (const stmt of scope.getStatements()) {
+      if (TsMorphNode.isVariableStatement(stmt)) {
+        const names = new Set<string>();
+        for (const decl of stmt.getDeclarations()) {
+          collectBindingIdentifiers(decl.getNameNode(), names);
+        }
+        if (names.has(name)) return true;
+      } else if (TsMorphNode.isFunctionDeclaration(stmt)) {
+        if (stmt.getName() === name) return true;
+      } else if (TsMorphNode.isClassDeclaration(stmt)) {
+        if (stmt.getName() === name) return true;
+      } else if (TsMorphNode.isImportDeclaration(stmt)) {
+        const def = stmt.getDefaultImport();
+        if (def && def.getText() === name) return true;
+        const ns = stmt.getNamespaceImport();
+        if (ns && ns.getText() === name) return true;
+        if (
+          stmt
+            .getNamedImports()
+            .some((ni) => (ni.getAliasNode()?.getText() ?? ni.getName()) === name)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+function isNameShadowed(node: Node, name: string): boolean {
+  let current: Node | undefined = node.getParent();
+  while (current) {
+    if (scopeDeclaresName(current, name)) {
+      return true;
+    }
     current = current.getParent();
+  }
+  return false;
+}
+
+function isUnconditionalModuleLevel(node: Node): boolean {
+  let current: Node | undefined = node.getParent();
+  while (current) {
+    const kind = current.getKind();
+    if (kind === SyntaxKind.SourceFile) {
+      return true;
+    }
+    if (
+      kind === SyntaxKind.ExpressionStatement ||
+      kind === SyntaxKind.ParenthesizedExpression ||
+      kind === SyntaxKind.BinaryExpression
+    ) {
+      current = current.getParent();
+      continue;
+    }
+    return false;
   }
   return false;
 }
@@ -105,7 +220,7 @@ function isModuleExportsExpr(expr: Expression): boolean {
       target.getKind() === SyntaxKind.Identifier &&
       target.getText() === 'module' &&
       access.getName() === 'exports' &&
-      !isParameterShadowed(expr, 'module')
+      !isNameShadowed(expr, 'module')
     );
   }
   if (kind === SyntaxKind.ElementAccessExpression) {
@@ -116,7 +231,7 @@ function isModuleExportsExpr(expr: Expression): boolean {
       target.getKind() === SyntaxKind.Identifier &&
       target.getText() === 'module' &&
       argText === 'exports' &&
-      !isParameterShadowed(expr, 'module')
+      !isNameShadowed(expr, 'module')
     );
   }
   return false;
@@ -126,7 +241,7 @@ function isPlainExportsExpr(expr: Expression): boolean {
   return (
     expr.getKind() === SyntaxKind.Identifier &&
     expr.getText() === 'exports' &&
-    !isParameterShadowed(expr, 'exports')
+    !isNameShadowed(expr, 'exports')
   );
 }
 
@@ -151,62 +266,88 @@ export function extractCommonJsExportsFromSource(sourceFile: SourceFile): string
     }
   }
 
+  type ExportOp =
+    | { pos: number; kind: 'binary'; node: ReturnType<SourceFile['getDescendantsOfKind']>[number] }
+    | { pos: number; kind: 'call'; node: ReturnType<SourceFile['getDescendantsOfKind']>[number] };
+
+  const ops: ExportOp[] = [];
   for (const binary of sourceFile.getDescendantsOfKind(SyntaxKind.BinaryExpression)) {
-    if (binary.getOperatorToken().getKind() !== SyntaxKind.EqualsToken) {
-      continue;
-    }
-
-    const left = binary.getLeft();
-    const right = binary.getRight();
-
-    // 1. `module.exports = ...`
-    if (isModuleExportsExpr(left)) {
-      if (right.getKind() === SyntaxKind.ObjectLiteralExpression) {
-        for (const key of extractStaticObjectKeys(
-          right.asKindOrThrow(SyntaxKind.ObjectLiteralExpression)
-        )) {
-          exportedNames.add(key);
-        }
-      } else if (
-        right.getKind() === SyntaxKind.Identifier &&
-        topLevelObjectVars.has(right.getText())
-      ) {
-        for (const key of extractStaticObjectKeys(
-          topLevelObjectVars.get(right.getText())!
-        )) {
-          exportedNames.add(key);
-        }
-      } else {
-        exportedNames.add('default');
-      }
-      continue;
-    }
-
-    // 2. `module.exports.foo = ...` or `exports.foo = ...`
-    if (left.getKind() === SyntaxKind.PropertyAccessExpression) {
-      const access = left.asKindOrThrow(SyntaxKind.PropertyAccessExpression);
-      const target = access.getExpression();
-      if (isModuleExportsExpr(target) || isPlainExportsExpr(target)) {
-        exportedNames.add(access.getName());
-      }
-      continue;
-    }
-
-    // 3. `module.exports['foo'] = ...` or `exports['foo'] = ...`
-    if (left.getKind() === SyntaxKind.ElementAccessExpression) {
-      const access = left.asKindOrThrow(SyntaxKind.ElementAccessExpression);
-      const target = access.getExpression();
-      if (isModuleExportsExpr(target) || isPlainExportsExpr(target)) {
-        const key = getLiteralStringText(access.getArgumentExpression());
-        if (key) {
-          exportedNames.add(key);
-        }
-      }
+    if (binary.getOperatorToken().getKind() === SyntaxKind.EqualsToken) {
+      ops.push({ pos: binary.getStart(), kind: 'binary', node: binary });
     }
   }
-
-  // 4. `Object.assign(exports|module.exports, { ... })` and `Object.defineProperty(...)`
   for (const call of sourceFile.getDescendantsOfKind(SyntaxKind.CallExpression)) {
+    ops.push({ pos: call.getStart(), kind: 'call', node: call });
+  }
+  ops.sort((a, b) => a.pos - b.pos);
+
+  for (const op of ops) {
+    if (op.kind === 'binary') {
+      const binary = op.node.asKindOrThrow(SyntaxKind.BinaryExpression);
+      const left = binary.getLeft();
+      const right = binary.getRight();
+
+      // Only record unconditional top-level assignments so control-flow branches cannot guess exports
+      if (!isUnconditionalModuleLevel(binary)) {
+        // If a conditional `module.exports = ...` appears, clear uncertain prior assumptions
+        if (isModuleExportsExpr(left)) {
+          exportedNames.clear();
+        }
+        continue;
+      }
+
+      // 1. `module.exports = ...` replaces previously collected export names
+      if (isModuleExportsExpr(left)) {
+        exportedNames.clear();
+        if (right.getKind() === SyntaxKind.ObjectLiteralExpression) {
+          for (const key of extractStaticObjectKeys(
+            right.asKindOrThrow(SyntaxKind.ObjectLiteralExpression)
+          )) {
+            exportedNames.add(key);
+          }
+        } else if (
+          right.getKind() === SyntaxKind.Identifier &&
+          topLevelObjectVars.has(right.getText())
+        ) {
+          for (const key of extractStaticObjectKeys(
+            topLevelObjectVars.get(right.getText())!
+          )) {
+            exportedNames.add(key);
+          }
+        } else {
+          exportedNames.add('default');
+        }
+        continue;
+      }
+
+      // 2. `module.exports.foo = ...` or `exports.foo = ...`
+      if (left.getKind() === SyntaxKind.PropertyAccessExpression) {
+        const access = left.asKindOrThrow(SyntaxKind.PropertyAccessExpression);
+        const target = access.getExpression();
+        if (isModuleExportsExpr(target) || isPlainExportsExpr(target)) {
+          exportedNames.add(access.getName());
+        }
+        continue;
+      }
+
+      // 3. `module.exports['foo'] = ...` or `exports['foo'] = ...`
+      if (left.getKind() === SyntaxKind.ElementAccessExpression) {
+        const access = left.asKindOrThrow(SyntaxKind.ElementAccessExpression);
+        const target = access.getExpression();
+        if (isModuleExportsExpr(target) || isPlainExportsExpr(target)) {
+          const key = getLiteralStringText(access.getArgumentExpression());
+          if (key) {
+            exportedNames.add(key);
+          }
+        }
+      }
+      continue;
+    }
+
+    // 4. `Object.assign(exports|module.exports, { ... })` and `Object.defineProperty(...)`
+    const call = op.node.asKindOrThrow(SyntaxKind.CallExpression);
+    if (!isUnconditionalModuleLevel(call)) continue;
+
     const callee = call.getExpression();
     if (callee.getKind() !== SyntaxKind.PropertyAccessExpression) continue;
     const access = callee.asKindOrThrow(SyntaxKind.PropertyAccessExpression);
@@ -309,7 +450,8 @@ export function extractImportsFromSource(
 
     if (
       expression.getKind() === SyntaxKind.Identifier &&
-      expression.getText() === 'require'
+      expression.getText() === 'require' &&
+      !isNameShadowed(expression, 'require')
     ) {
       const args = call.getArguments();
       if (args.length === 1) {

@@ -25,7 +25,17 @@ let cachedLangSmithEndpoint: string | undefined;
 let cachedLangSmithClient: LangSmithClient | undefined;
 let cachedWrappedOpenAI: ReturnType<typeof wrapOpenAI<OpenAI>> | undefined;
 
-function getLangSmithClient(): LangSmithClient | undefined {
+interface PendingFeedback {
+  runId: string;
+  key: string;
+  score: number;
+  value?: string;
+  comment?: string;
+}
+
+const pendingFeedbackQueue: PendingFeedback[] = [];
+
+export function getLangSmithClient(): LangSmithClient | undefined {
   const apiKey = env.LANGSMITH_API_KEY;
   if (!apiKey) {
     return undefined;
@@ -123,14 +133,56 @@ export function createTracedOperation<
 }
 
 /**
- * Flushes pending LangSmith trace batches before a Next.js route response completes.
+ * Queues a feedback item to be attached to a traced run once trace batches flush.
  */
-export async function flushTraces(): Promise<void> {
+export function queueRunFeedback(feedback: PendingFeedback): void {
+  if (!env.LANGSMITH_API_KEY) return;
+  pendingFeedbackQueue.push(feedback);
+}
+
+/**
+ * Flushes pending LangSmith trace batches and queued live-evaluator feedback
+ * before a Next.js route response completes.
+ * Returns true when trace delivery succeeded, false if unconfigured or failed.
+ */
+export async function flushTraces(): Promise<boolean> {
   const client = getLangSmithClient();
-  if (!client) return;
+  if (!client) {
+    pendingFeedbackQueue.length = 0;
+    return false;
+  }
+  let delivered = true;
   try {
     await client.awaitPendingTraceBatches();
   } catch {
     // Never fail an application response because trace delivery failed
+    delivered = false;
   }
+
+  if (pendingFeedbackQueue.length === 0) return delivered;
+  const items = pendingFeedbackQueue.splice(0, pendingFeedbackQueue.length);
+  let sessionId: string | undefined;
+  try {
+    const project = await client.readProject({
+      projectName: env.LANGSMITH_PROJECT,
+    });
+    sessionId = project.id;
+  } catch {
+    // Non-fatal if project lookup fails
+  }
+  if (!sessionId) return delivered;
+
+  await Promise.allSettled(
+    items.map((item) =>
+      client.createFeedback({
+        runId: item.runId,
+        sessionId,
+        key: item.key,
+        score: item.score,
+        value: item.value,
+        comment: item.comment,
+      })
+    )
+  );
+  return delivered;
 }

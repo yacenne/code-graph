@@ -209,7 +209,10 @@ async function main(): Promise<void> {
     // 3. Compare current repo edges against baseline if provided via BASELINE_JSON env
     // (Excluding files added in Phase 9 itself)
     const baselinePath = process.env.BASELINE_JSON;
-    if (baselinePath && fs.existsSync(baselinePath)) {
+    if (baselinePath) {
+      if (!fs.existsSync(baselinePath)) {
+        throw new Error(`BASELINE_JSON path does not exist: ${baselinePath}`);
+      }
       console.log('\n3. Comparing pre-existing repo edge list against pre-change baseline...');
       const baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf-8')) as ParserResult;
       const current = await parseRepository('.', { adapters: DEFAULT_ADAPTERS });
@@ -227,6 +230,8 @@ async function main(): Promise<void> {
       console.log(
         `   PASS: pre-existing edge list byte-identical (${filteredCurrentEdges.length} edges)`
       );
+    } else {
+      console.log('\n3. Skipping baseline comparison (BASELINE_JSON not set).');
     }
 
     // 4. Parser core isolation check (no framework names in lib/parser/*)
