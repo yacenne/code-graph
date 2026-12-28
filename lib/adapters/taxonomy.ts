@@ -67,6 +67,7 @@ export const FRAMEWORK_TAXONOMIES: Record<FrameworkId, FrameworkTaxonomy> = {
       { id: 'dtos', name: 'DTOs', color: '#06b6d4', isEntryRole: false },
       { id: 'middleware-guards', name: 'Guards & middleware', color: '#6366f1', isEntryRole: true },
       { id: 'entry', name: 'Bootstrap & config', color: '#94a3b8', isEntryRole: true },
+      { id: 'types', name: 'Types', color: '#14b8a6', isEntryRole: false },
       { id: 'tests', name: 'Tests', color: '#64748b', isEntryRole: false },
       { id: 'generic', name: 'Generic', color: '#71717a', isEntryRole: false, isGeneric: true },
     ],

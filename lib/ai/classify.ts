@@ -25,7 +25,7 @@ export function isUnidentifiedRole(role?: string | null): boolean {
   return !role || role === "generic" || role === "core";
 }
 
-function parseAllowedRole(raw: string): AllowedAiRole {
+export function parseAllowedRole(raw: string): AllowedAiRole {
   const trimmed = raw.trim();
   try {
     const cleaned = trimmed
@@ -51,7 +51,9 @@ function parseAllowedRole(raw: string): AllowedAiRole {
     }
   }
 
-  return "util";
+  throw new Error(
+    `Model returned no valid non-structural role (received: ${trimmed.slice(0, 60) || "empty"}).`
+  );
 }
 
 async function readCachedFileRole(
@@ -63,7 +65,8 @@ async function readCachedFileRole(
     model: string;
   }
 ): Promise<AllowedAiRole | null> {
-  // 1. Exact row on this analysis + file
+  // Scope role cache strictly to the exact analysis + file + contentHash + model
+  // so path, framework, and graph-neighbour context remain compatible.
   const { data: exact } = await supabase
     .from("file_roles")
     .select("role, source, content_hash, model")
@@ -81,22 +84,6 @@ async function readCachedFileRole(
     return exact.role as AllowedAiRole;
   }
 
-  // 2. Content-hash + model cache hit from another analysis within the same organization (RLS-scoped)
-  if (params.contentHash) {
-    const { data: byHash } = await supabase
-      .from("file_roles")
-      .select("role")
-      .eq("source", "ai")
-      .eq("content_hash", params.contentHash)
-      .eq("model", params.model)
-      .limit(1)
-      .maybeSingle();
-
-    if (byHash && ALLOWED_ROLE_SET.has(byHash.role)) {
-      return byHash.role as AllowedAiRole;
-    }
-  }
-
   return null;
 }
 
@@ -111,6 +98,33 @@ async function persistFileRole(
     model: string;
   }
 ): Promise<void> {
+  // Guard against re-analysis replacing the file row mid-flight
+  const { data: currentFile, error: fileCheckErr } = await supabase
+    .from("files")
+    .select("id, hash")
+    .eq("analysis_id", params.analysisId)
+    .eq("id", params.fileId)
+    .maybeSingle();
+
+  if (fileCheckErr || !currentFile || currentFile.hash !== params.contentHash) {
+    throw new Error("File snapshot changed during role classification; skipping write.");
+  }
+
+  const { data: existingRole } = await supabase
+    .from("file_roles")
+    .select("role, source")
+    .eq("analysis_id", params.analysisId)
+    .eq("file_id", params.fileId)
+    .maybeSingle();
+
+  if (
+    existingRole &&
+    existingRole.source === "adapter" &&
+    !isUnidentifiedRole(existingRole.role)
+  ) {
+    throw new Error("File already has an adapter-assigned role; skipping AI overwrite.");
+  }
+
   const { error } = await supabase.from("file_roles").upsert(
     {
       organization_id: params.organizationId,

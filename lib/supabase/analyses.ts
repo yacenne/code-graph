@@ -218,6 +218,7 @@ export async function getAnalysisGraphData(
         .eq("analysis_id", analysisId)
         .order("path", { ascending: true })
         .order("method", { ascending: true })
+        .order("id", { ascending: true })
         .range(from, to)
     ),
   ]);
@@ -309,7 +310,11 @@ export async function getAnalysisGraphData(
       edges,
       coverage: analysis.coverage_report ?? defaultCoverage,
       folders: Array.from(foldersSet).sort(),
-      framework: analysis.framework || "generic",
+      framework:
+        roleRows.length === 0 &&
+        (!analysis.framework || analysis.framework === "generic")
+          ? undefined
+          : (analysis.framework ?? undefined),
       routes,
     },
   };

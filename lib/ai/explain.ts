@@ -1,13 +1,16 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { getCurrentRunTree } from "langsmith/traceable";
 import type { FoldedNodeData } from "@/lib/canvas/folding";
 import type { Edge, FileNode } from "@/lib/parser/types";
 import {
   createTracedOperation,
   getAIClient,
   PINNED_EXPLAIN_MODEL,
+  queueRunFeedback,
 } from "./client";
 import { fetchGitHubFileContent } from "./github-content";
 import { computeFolderExplanationHash } from "./hash";
+import { evaluateInventedPaths } from "./invented-paths";
 import {
   buildFileExplanationMessages,
   buildFolderExplanationMessages,
@@ -92,6 +95,51 @@ async function writeCachedExplanation(
   }
 }
 
+async function haveRolesChangedSinceSnapshot(
+  supabase: SupabaseClient,
+  analysisId: string,
+  expectedRolesByPath: Map<string, string | undefined>
+): Promise<boolean> {
+  const paths = Array.from(expectedRolesByPath.keys());
+  if (paths.length === 0) return false;
+
+  const { data: fileRows, error: fileErr } = await supabase
+    .from("files")
+    .select("id, path")
+    .eq("analysis_id", analysisId)
+    .in("path", paths);
+
+  if (fileErr || !fileRows) return true;
+  if (fileRows.length !== paths.length) return true;
+
+  const fileIds = (fileRows as Array<{ id: string; path: string }>).map((r) => r.id);
+  const pathById = new Map(
+    (fileRows as Array<{ id: string; path: string }>).map((r) => [r.id, r.path])
+  );
+
+  const { data: roleRows, error: roleErr } = await supabase
+    .from("file_roles")
+    .select("file_id, role")
+    .eq("analysis_id", analysisId)
+    .in("file_id", fileIds);
+
+  if (roleErr) return true;
+
+  const currentByPath = new Map<string, string>();
+  for (const row of (roleRows ?? []) as Array<{ file_id: string; role: string }>) {
+    const p = pathById.get(row.file_id);
+    if (p) currentByPath.set(p, row.role);
+  }
+
+  for (const [p, expectedRole] of expectedRolesByPath.entries()) {
+    if (currentByPath.get(p) !== expectedRole) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export async function explainFile(params: {
   supabase: SupabaseClient;
   organizationId: string;
@@ -121,6 +169,26 @@ export async function explainFile(params: {
 
   const model = PINNED_EXPLAIN_MODEL;
   const contentHash = file.hash;
+  const shownPaths = Array.from(
+    new Set([
+      file.path,
+      ...dependencies.map((d) => d.path),
+      ...dependents.map((d) => d.path),
+    ])
+  ).sort();
+
+  const recordInventedPathScore = (content: string) => {
+    const runTree = getCurrentRunTree(true);
+    if (!runTree?.id) return;
+    const check = evaluateInventedPaths(content, shownPaths);
+    queueRunFeedback({
+      runId: runTree.id,
+      key: "invented_paths",
+      score: check.score,
+      value: check.passed ? "pass" : "fail",
+      comment: check.summary,
+    });
+  };
 
   const runTraced = createTracedOperation(
     "explain_file",
@@ -130,6 +198,7 @@ export async function explainFile(params: {
       contentHash: string;
       model: string;
       neighbourCount: number;
+      shownPaths: string[];
     }): Promise<ExplanationResult> => {
       // Cache read strictly inside the traced call so cache hits show 0 tokens
       const cached = await readCachedExplanation(supabase, {
@@ -141,6 +210,7 @@ export async function explainFile(params: {
       });
 
       if (cached) {
+        recordInventedPathScore(cached.content);
         return {
           targetType: "file",
           targetKey: traceInput.filePath,
@@ -181,16 +251,31 @@ export async function explainFile(params: {
 
       const normalized = normalizeExplanationText(rawContent);
 
-      await writeCachedExplanation(supabase, {
-        organizationId,
+      const expectedRoles = new Map<string, string | undefined>([
+        [file.path, file.role],
+        ...dependencies.map((d) => [d.path, d.role] as const),
+        ...dependents.map((d) => [d.path, d.role] as const),
+      ]);
+      const rolesChanged = await haveRolesChangedSinceSnapshot(
+        supabase,
         analysisId,
-        fileId,
-        targetType: "file",
-        targetKey: file.path,
-        contentHash,
-        model,
-        content: normalized,
-      });
+        expectedRoles
+      );
+
+      if (!rolesChanged) {
+        await writeCachedExplanation(supabase, {
+          organizationId,
+          analysisId,
+          fileId,
+          targetType: "file",
+          targetKey: file.path,
+          contentHash,
+          model,
+          content: normalized,
+        });
+      }
+
+      recordInventedPathScore(normalized);
 
       return {
         targetType: "file",
@@ -210,6 +295,7 @@ export async function explainFile(params: {
     contentHash,
     model,
     neighbourCount: dependencies.length + dependents.length,
+    shownPaths,
   });
 }
 
@@ -253,6 +339,35 @@ export async function explainFolder(params: {
     outgoingEdges.map((e) => e.target)
   );
 
+  const sortedFiles = [...node.files].sort(
+    (a, b) =>
+      b.fanIn - a.fanIn ||
+      b.fanOut - a.fanOut ||
+      a.path.localeCompare(b.path)
+  );
+
+  const shownPaths = Array.from(
+    new Set([
+      node.dir,
+      ...sortedFiles.slice(0, 60).map((f) => f.path),
+      ...incomingEdges.slice(0, 35).flatMap((e) => [e.source, e.target]),
+      ...outgoingEdges.slice(0, 35).flatMap((e) => [e.source, e.target]),
+    ])
+  ).sort();
+
+  const recordInventedPathScore = (content: string) => {
+    const runTree = getCurrentRunTree(true);
+    if (!runTree?.id) return;
+    const check = evaluateInventedPaths(content, shownPaths);
+    queueRunFeedback({
+      runId: runTree.id,
+      key: "invented_paths",
+      score: check.score,
+      value: check.passed ? "pass" : "fail",
+      comment: check.summary,
+    });
+  };
+
   const runTraced = createTracedOperation(
     "explain_folder",
     async (traceInput: {
@@ -261,6 +376,7 @@ export async function explainFolder(params: {
       fileCount: number;
       contentHash: string;
       model: string;
+      shownPaths: string[];
     }): Promise<ExplanationResult> => {
       // Cache read strictly inside the traced call so cache hits show 0 tokens
       const cached = await readCachedExplanation(supabase, {
@@ -272,6 +388,7 @@ export async function explainFolder(params: {
       });
 
       if (cached) {
+        recordInventedPathScore(cached.content);
         return {
           targetType: "folder",
           targetKey: traceInput.dir,
@@ -281,13 +398,6 @@ export async function explainFolder(params: {
           contentHash: traceInput.contentHash,
         };
       }
-
-      const sortedFiles = [...node.files].sort(
-        (a, b) =>
-          b.fanIn - a.fanIn ||
-          b.fanOut - a.fanOut ||
-          a.path.localeCompare(b.path)
-      );
 
       const ref = commitHash || branch || "main";
       const sampleTargets = sortedFiles.slice(0, 3);
@@ -347,16 +457,29 @@ export async function explainFolder(params: {
 
       const normalized = normalizeExplanationText(rawContent);
 
-      await writeCachedExplanation(supabase, {
-        organizationId,
+      const expectedFolderRoles = new Map<string, string | undefined>(
+        sortedFiles.slice(0, 60).map((f) => [f.path, f.role] as const)
+      );
+      const rolesChanged = await haveRolesChangedSinceSnapshot(
+        supabase,
         analysisId,
-        fileId: null,
-        targetType: "folder",
-        targetKey: node.dir,
-        contentHash,
-        model,
-        content: normalized,
-      });
+        expectedFolderRoles
+      );
+
+      if (!rolesChanged) {
+        await writeCachedExplanation(supabase, {
+          organizationId,
+          analysisId,
+          fileId: null,
+          targetType: "folder",
+          targetKey: node.dir,
+          contentHash,
+          model,
+          content: normalized,
+        });
+      }
+
+      recordInventedPathScore(normalized);
 
       return {
         targetType: "folder",
@@ -376,5 +499,6 @@ export async function explainFolder(params: {
     fileCount: node.fileCount,
     contentHash,
     model,
+    shownPaths,
   });
 }

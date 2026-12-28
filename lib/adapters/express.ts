@@ -10,33 +10,33 @@ import {
   readRootPackageJson,
 } from './shared';
 
-const EXPRESS_FOLDER_ROLES: Record<string, string> = {
-  route: 'routes',
-  routes: 'routes',
-  router: 'routes',
-  routers: 'routes',
-  controller: 'controllers',
-  controllers: 'controllers',
-  middleware: 'middleware',
-  middlewares: 'middleware',
-  service: 'services',
-  services: 'services',
-  model: 'models',
-  models: 'models',
-  schema: 'models',
-  schemas: 'models',
-  entity: 'models',
-  entities: 'models',
-  config: 'config',
-  configs: 'config',
-  type: 'types',
-  types: 'types',
-  test: 'tests',
-  tests: 'tests',
-  spec: 'tests',
-  specs: 'tests',
-  __tests__: 'tests',
-};
+const EXPRESS_FOLDER_ROLES = new Map<string, string>([
+  ['route', 'routes'],
+  ['routes', 'routes'],
+  ['router', 'routes'],
+  ['routers', 'routes'],
+  ['controller', 'controllers'],
+  ['controllers', 'controllers'],
+  ['middleware', 'middleware'],
+  ['middlewares', 'middleware'],
+  ['service', 'services'],
+  ['services', 'services'],
+  ['model', 'models'],
+  ['models', 'models'],
+  ['schema', 'models'],
+  ['schemas', 'models'],
+  ['entity', 'models'],
+  ['entities', 'models'],
+  ['config', 'config'],
+  ['configs', 'config'],
+  ['type', 'types'],
+  ['types', 'types'],
+  ['test', 'tests'],
+  ['tests', 'tests'],
+  ['spec', 'tests'],
+  ['specs', 'tests'],
+  ['__tests__', 'tests'],
+]);
 
 function classifyExpressFile(relativePath: string): string {
   const lower = relativePath.toLowerCase();
@@ -49,7 +49,7 @@ function classifyExpressFile(relativePath: string): string {
   const segments = lower.split('/');
   const folderSegments = segments.slice(0, -1);
   for (let i = folderSegments.length - 1; i >= 0; i--) {
-    const mapped = EXPRESS_FOLDER_ROLES[folderSegments[i]];
+    const mapped = EXPRESS_FOLDER_ROLES.get(folderSegments[i]);
     if (mapped) {
       return mapped;
     }

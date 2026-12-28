@@ -108,12 +108,21 @@ export function CanvasShell({
     }
     return initial;
   });
-  const [explainingKey, setExplainingKey] = useState<string | null>(null);
-  const [explainError, setExplainError] = useState<string | null>(null);
+  const [explainingKeys, setExplainingKeys] = useState<Record<string, boolean>>({});
+  const [explainErrors, setExplainErrors] = useState<Record<string, string>>({});
   const [tracingStatus, setTracingStatus] = useState<TracingStatusInfo>(initialTracingStatus);
   const [isClassifyingRoles, setIsClassifyingRoles] = useState(false);
   const stalenessCheckedKeysRef = useRef<Set<string>>(new Set());
+  const stalenessInFlightKeysRef = useRef<Set<string>>(new Set());
+  const explainRequestSeqRef = useRef<Record<string, number>>({});
+  const activeAnalysisIdRef = useRef<string>(analysis.id);
+  const classifyInFlightPathsRef = useRef<Set<string>>(new Set());
+  const classifyActiveCountRef = useRef(0);
   const classifiedBatchTriggeredRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeAnalysisIdRef.current = analysis.id;
+  }, [analysis.id]);
 
   const routes = data.routes ?? [];
   const frameworkTaxonomy = getFrameworkTaxonomy(data.framework);
@@ -131,23 +140,28 @@ export function CanvasShell({
     if (!hasUnidentified) return;
 
     classifiedBatchTriggeredRef.current = analysis.id;
+    const runAnalysisId = analysis.id;
     let cancelled = false;
 
     const runBatch = async () => {
+      classifyActiveCountRef.current += 1;
       setIsClassifyingRoles(true);
       try {
         for (let round = 0; round < 2; round++) {
-          const res = await fetch(`/api/analyses/${analysis.id}/classify`, {
+          const res = await fetch(`/api/analyses/${runAnalysisId}/classify`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ limit: 15 }),
           });
-          if (!res.ok || cancelled) break;
+          if (!res.ok || cancelled || activeAnalysisIdRef.current !== runAnalysisId) {
+            break;
+          }
           const payload = (await res.json()) as {
             roles?: Record<string, string>;
             remainingCount?: number;
             tracing?: TracingStatusInfo;
           };
+          if (activeAnalysisIdRef.current !== runAnalysisId) break;
           if (payload.tracing) setTracingStatus(payload.tracing);
           if (payload.roles) applyAssignedRoles(payload.roles);
           if (!payload.remainingCount || payload.remainingCount <= 0) break;
@@ -155,7 +169,10 @@ export function CanvasShell({
       } catch {
         // Non-fatal if background role classification fails
       } finally {
-        if (!cancelled) setIsClassifyingRoles(false);
+        classifyActiveCountRef.current = Math.max(0, classifyActiveCountRef.current - 1);
+        if (!cancelled && classifyActiveCountRef.current === 0) {
+          setIsClassifyingRoles(false);
+        }
       }
     };
 
@@ -165,39 +182,50 @@ export function CanvasShell({
     };
   }, [analysis.id, data.files, applyAssignedRoles]);
 
-  // If the user selects an unidentified file not yet classified, classify it immediately
+  // If the user selects an unidentified file not yet classified, classify it immediately.
+  // Keep in-flight results when the user switches selection within the same analysis.
   useEffect(() => {
     if (selection?.type !== "file" || !selection.path) return;
     const targetFile = filesState.find((f) => f.path === selection.path);
     if (!targetFile || !isUnidentifiedFileRole(targetFile.role)) return;
+    if (classifyInFlightPathsRef.current.has(targetFile.path)) return;
 
-    let cancelled = false;
+    const runAnalysisId = analysis.id;
+    const targetPath = targetFile.path;
+    classifyInFlightPathsRef.current.add(targetPath);
+
     const classifySingle = async () => {
+      classifyActiveCountRef.current += 1;
       setIsClassifyingRoles(true);
       try {
-        const res = await fetch(`/api/analyses/${analysis.id}/classify`, {
+        const res = await fetch(`/api/analyses/${runAnalysisId}/classify`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ paths: [targetFile.path], limit: 1 }),
+          body: JSON.stringify({ paths: [targetPath], limit: 1 }),
         });
-        if (!res.ok || cancelled) return;
+        if (!res.ok || activeAnalysisIdRef.current !== runAnalysisId) return;
         const payload = (await res.json()) as {
           roles?: Record<string, string>;
           tracing?: TracingStatusInfo;
         };
+        if (activeAnalysisIdRef.current !== runAnalysisId) return;
         if (payload.tracing) setTracingStatus(payload.tracing);
         if (payload.roles) applyAssignedRoles(payload.roles);
       } catch {
         // Non-fatal
       } finally {
-        if (!cancelled) setIsClassifyingRoles(false);
+        classifyInFlightPathsRef.current.delete(targetPath);
+        classifyActiveCountRef.current = Math.max(0, classifyActiveCountRef.current - 1);
+        if (
+          activeAnalysisIdRef.current === runAnalysisId &&
+          classifyActiveCountRef.current === 0
+        ) {
+          setIsClassifyingRoles(false);
+        }
       }
     };
 
     void classifySingle();
-    return () => {
-      cancelled = true;
-    };
   }, [analysis.id, selection, filesState, applyAssignedRoles]);
 
   // Check staleness once when viewing an already-cached explanation
@@ -215,26 +243,40 @@ export function CanvasShell({
 
     const cacheKey = `${targetType}:${targetKey}`;
     const existing = explanations[cacheKey];
-    if (!existing || existing.staleness || stalenessCheckedKeysRef.current.has(cacheKey)) {
+    if (
+      !existing ||
+      existing.staleness ||
+      stalenessCheckedKeysRef.current.has(cacheKey) ||
+      stalenessInFlightKeysRef.current.has(cacheKey)
+    ) {
       return;
     }
-    stalenessCheckedKeysRef.current.add(cacheKey);
 
+    const runAnalysisId = analysis.id;
+    stalenessInFlightKeysRef.current.add(cacheKey);
     let cancelled = false;
+
     const checkStale = async () => {
       try {
         const expectedFileHash =
           targetType === "file"
             ? filesState.find((f) => f.path === targetKey)?.hash
             : undefined;
-        const res = await fetch(`/api/analyses/${analysis.id}/staleness`, {
+        const res = await fetch(`/api/analyses/${runAnalysisId}/staleness`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ targetType, targetKey, expectedFileHash }),
         });
-        if (!res.ok || cancelled) return;
+        if (!res.ok || cancelled || activeAnalysisIdRef.current !== runAnalysisId) {
+          return;
+        }
         const payload = (await res.json()) as { staleness?: StalenessResult };
-        if (payload.staleness && !cancelled) {
+        if (
+          payload.staleness &&
+          !cancelled &&
+          activeAnalysisIdRef.current === runAnalysisId
+        ) {
+          stalenessCheckedKeysRef.current.add(cacheKey);
           setExplanations((prev) => {
             const cur = prev[cacheKey];
             if (!cur) return prev;
@@ -245,7 +287,9 @@ export function CanvasShell({
           });
         }
       } catch {
-        // Non-fatal
+        // Non-fatal; allow retry on revisit
+      } finally {
+        stalenessInFlightKeysRef.current.delete(cacheKey);
       }
     };
 
@@ -258,8 +302,16 @@ export function CanvasShell({
   const handleExplain = useCallback(
     async (targetType: "file" | "folder", targetKey: string) => {
       const cacheKey = `${targetType}:${targetKey}`;
-      setExplainingKey(cacheKey);
-      setExplainError(null);
+      const requestSeq = (explainRequestSeqRef.current[cacheKey] ?? 0) + 1;
+      explainRequestSeqRef.current[cacheKey] = requestSeq;
+
+      setExplainingKeys((prev) => ({ ...prev, [cacheKey]: true }));
+      setExplainErrors((prev) => {
+        if (!(cacheKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[cacheKey];
+        return next;
+      });
 
       try {
         const res = await fetch(`/api/analyses/${analysis.id}/explain`, {
@@ -278,12 +330,19 @@ export function CanvasShell({
           tracing?: TracingStatusInfo;
         };
 
+        if (explainRequestSeqRef.current[cacheKey] !== requestSeq) {
+          return;
+        }
+
         if (payload.tracing) {
           setTracingStatus(payload.tracing);
         }
 
         if (!res.ok || !payload.content) {
-          setExplainError(payload.error || "Failed to generate explanation.");
+          setExplainErrors((prev) => ({
+            ...prev,
+            [cacheKey]: payload.error || "Failed to generate explanation.",
+          }));
           return;
         }
 
@@ -298,14 +357,28 @@ export function CanvasShell({
             model: payload.model || "",
             contentHash: payload.contentHash || "",
             staleness: payload.staleness,
+            traced: payload.tracing?.delivered,
           },
         }));
       } catch (err) {
-        setExplainError(
-          err instanceof Error ? err.message : "Failed to generate explanation."
-        );
+        if (explainRequestSeqRef.current[cacheKey] === requestSeq) {
+          setExplainErrors((prev) => ({
+            ...prev,
+            [cacheKey]:
+              err instanceof Error
+                ? err.message
+                : "Failed to generate explanation.",
+          }));
+        }
       } finally {
-        setExplainingKey(null);
+        if (explainRequestSeqRef.current[cacheKey] === requestSeq) {
+          setExplainingKeys((prev) => {
+            if (!prev[cacheKey]) return prev;
+            const next = { ...prev };
+            delete next[cacheKey];
+            return next;
+          });
+        }
       }
     },
     [analysis.id]
@@ -593,8 +666,8 @@ export function CanvasShell({
           activeTab={activeTab}
           onTabChange={handleTabChange}
           explanations={explanations}
-          explainingKey={explainingKey}
-          explainError={explainError}
+          explainingKeys={explainingKeys}
+          explainErrors={explainErrors}
           onExplain={handleExplain}
           onFocusFile={handleOpenFileOnMap}
           onFocusFolder={handleOpenFolderOnMap}

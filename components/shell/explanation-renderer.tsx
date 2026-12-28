@@ -123,7 +123,8 @@ export function ExplanationRenderer({
     keyPrefix: string,
     insideCode: boolean
   ): React.ReactNode[] => {
-    const clean = stripStrayMarkers(text);
+    // Preserve literal code characters (such as `#` or `*`) inside inline code spans
+    const clean = insideCode ? text : stripStrayMarkers(text);
     if (!pathPattern) {
       return insideCode
         ? [

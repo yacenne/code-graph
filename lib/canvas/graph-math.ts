@@ -323,8 +323,14 @@ export function computeRepositoryInsights(data: ParserResult): RepositoryInsight
   // Kind 1: Files nothing imports (fanIn === 0, NOT framework reachable)
   // Leads the list per spec constraint
   // -------------------------------------------------------------
+  const hasAdapterRoles = files.some((f) => f.role !== undefined);
+  const effectiveFramework = hasAdapterRoles ? data.framework : undefined;
   const unimportedFiles = files
-    .filter((f) => f.fanIn === 0 && !isFrameworkReachable(f.path, data.framework, f.role))
+    .filter(
+      (f) =>
+        f.fanIn === 0 &&
+        !isFrameworkReachable(f.path, effectiveFramework, f.role, f.roleSource)
+    )
     .sort((a, b) => b.fanOut - a.fanOut || a.path.localeCompare(b.path))
     .map((f) => ({
       path: f.path,

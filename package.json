@@ -7,7 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "parse": "tsx scripts/parse.ts"
+    "parse": "tsx scripts/parse.ts",
+    "eval:invented-paths": "tsx evals/invented-paths.ts",
+    "eval:roles": "tsx evals/role-accuracy.ts",
+    "eval:prompts": "tsx evals/prompt-comparison.ts"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.9.10",
