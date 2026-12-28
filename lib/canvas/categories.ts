@@ -15,10 +15,11 @@ export type FileCategory = RailCategory;
 export function classifyFileCategory(
   filePath: string,
   framework?: string | null,
-  assignedRole?: string | null
+  assignedRole?: string | null,
+  roleSource?: 'adapter' | 'ai'
 ): string {
   return resolveFileRoleId(
-    { path: filePath, role: assignedRole ?? undefined },
+    { path: filePath, role: assignedRole ?? undefined, roleSource },
     framework
   );
 }

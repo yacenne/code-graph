@@ -35,6 +35,21 @@ export const env = {
   get NEXT_PUBLIC_CLERK_SIGN_UP_URL(): string {
     return process.env.NEXT_PUBLIC_CLERK_SIGN_UP_URL?.trim() || "/sign-up";
   },
+  get GEMINI_API_KEY(): string | undefined {
+    const val = (process.env.GEMINI_API_KEY ?? process.env["GEMINI_API_KEY "])?.trim();
+    return val || undefined;
+  },
+  get LANGSMITH_API_KEY(): string | undefined {
+    const val = (process.env.LANGSMITH_API_KEY ?? process.env["LANGSMITH_API_KEY "])?.trim();
+    return val || undefined;
+  },
+  get LANGSMITH_PROJECT(): string {
+    return process.env.LANGSMITH_PROJECT?.trim() || "cartograph";
+  },
+  get LANGSMITH_ENDPOINT(): string | undefined {
+    const val = process.env.LANGSMITH_ENDPOINT?.trim();
+    return val || undefined;
+  },
 };
 
 export function validateEnv(): void {

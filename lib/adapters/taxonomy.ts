@@ -113,6 +113,24 @@ export const FRAMEWORK_TAXONOMIES: Record<FrameworkId, FrameworkTaxonomy> = {
   },
 };
 
+/**
+ * Non-structural roles that the AI classifier is permitted to assign to
+ * files that no framework adapter matched. Never includes page, route, or controller.
+ */
+export const AI_ROLE_DEFINITIONS: readonly RoleDefinition[] = [
+  { id: 'service', name: 'Service', color: '#3b82f6', isEntryRole: false },
+  { id: 'repository', name: 'Repository', color: '#6366f1', isEntryRole: false },
+  { id: 'model', name: 'Model', color: '#14b8a6', isEntryRole: false },
+  { id: 'util', name: 'Util', color: '#06b6d4', isEntryRole: false },
+  { id: 'config', name: 'Config (AI)', color: '#94a3b8', isEntryRole: false },
+  { id: 'component', name: 'Component', color: '#38bdf8', isEntryRole: false },
+  { id: 'hook', name: 'Hook', color: '#8b5cf6', isEntryRole: false },
+];
+
+const AI_ROLE_MAP = new Map<string, RoleDefinition>(
+  AI_ROLE_DEFINITIONS.map((r) => [r.id, r])
+);
+
 export function normalizeFrameworkId(framework?: string | null): FrameworkId {
   if (
     framework === 'nextjs' ||
@@ -141,11 +159,17 @@ export function getFallbackRoleId(framework?: string | null): string {
  * Pure fallback when a stored file row predates adapter classification.
  */
 export function resolveFileRoleId(
-  file: Pick<FileNode, 'path' | 'role'>,
+  file: Pick<FileNode, 'path' | 'role' | 'roleSource'>,
   framework?: string | null
 ): string {
   const taxonomy = getFrameworkTaxonomy(framework);
+  if (file.roleSource === 'ai' && file.role && AI_ROLE_MAP.has(file.role)) {
+    return file.role === 'config' ? 'ai:config' : file.role;
+  }
   if (file.role && taxonomy.roles.some((r) => r.id === file.role)) {
+    return file.role;
+  }
+  if (file.role && AI_ROLE_MAP.has(file.role)) {
     return file.role;
   }
 
@@ -181,9 +205,16 @@ export function getRoleDefinition(
   framework: string | null | undefined,
   roleId: string | null | undefined
 ): RoleDefinition {
+  if (roleId === 'ai:config') {
+    return AI_ROLE_MAP.get('config')!;
+  }
   const taxonomy = getFrameworkTaxonomy(framework);
   const matched = roleId ? taxonomy.roles.find((r) => r.id === roleId) : undefined;
   if (matched) return matched;
+
+  if (roleId && AI_ROLE_MAP.has(roleId)) {
+    return AI_ROLE_MAP.get(roleId)!;
+  }
 
   const fallbackId = getFallbackRoleId(framework);
   return (
@@ -222,6 +253,7 @@ export function deriveRailCategories(
   }
 
   const result: RailCategory[] = [];
+  const emittedIds = new Set<string>();
   for (const role of taxonomy.roles) {
     const count = counts.get(role.id) ?? 0;
     if (role.primary || count > 0) {
@@ -231,6 +263,21 @@ export function deriveRailCategories(
         color: role.color,
         count,
       });
+      emittedIds.add(role.id);
+    }
+  }
+
+  for (const aiRole of AI_ROLE_DEFINITIONS) {
+    const key = aiRole.id === 'config' ? 'ai:config' : aiRole.id;
+    const count = counts.get(key) ?? 0;
+    if (count > 0 && !emittedIds.has(key)) {
+      result.push({
+        id: key,
+        name: aiRole.name,
+        color: aiRole.color,
+        count,
+      });
+      emittedIds.add(key);
     }
   }
 

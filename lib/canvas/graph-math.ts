@@ -82,15 +82,20 @@ export function transitiveWalk(
 export function isFrameworkReachable(
   filePath: string,
   framework?: string | null,
-  assignedRole?: string | null
+  assignedRole?: string | null,
+  roleSource?: 'adapter' | 'ai'
 ): boolean {
+  if (roleSource === 'ai') {
+    return false;
+  }
+
   if (assignedRole && isEntryRole(framework, assignedRole)) {
     return true;
   }
 
   if (framework) {
     const resolvedRole = resolveFileRoleId(
-      { path: filePath, role: assignedRole ?? undefined },
+      { path: filePath, role: assignedRole ?? undefined, roleSource },
       framework
     );
     if (isEntryRole(framework, resolvedRole)) {

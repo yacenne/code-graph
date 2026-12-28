@@ -114,7 +114,7 @@ export const OpenPanelNode = memo(function OpenPanelNode({
           const isFileSelected = selectedFilePath === file.path;
           const isFileHovered = hoveredFilePath === file.path;
           const isFileActive = activeFilePaths.has(file.path);
-          const categoryId = classifyFileCategory(file.path, framework, file.role);
+          const categoryId = classifyFileCategory(file.path, framework, file.role, file.roleSource);
           const { color } = getCategoryDisplay(categoryId, framework);
           const isCategoryMatch = !selectedCategoryId || categoryId === selectedCategoryId;
 

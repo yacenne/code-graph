@@ -5,7 +5,12 @@ import { OrgActivator } from "@/components/auth/org-activator";
 import { AnalysisProgress } from "@/components/analyses/analysis-progress";
 import { CanvasShell } from "@/components/shell/canvas-shell";
 import { deriveCategories } from "@/lib/canvas/categories";
-import { getAnalysisById, getAnalysisGraphData } from "@/lib/supabase/analyses";
+import { getTracingStatus, PINNED_EXPLAIN_MODEL } from "@/lib/ai/client";
+import {
+  getAnalysisById,
+  getAnalysisGraphData,
+  getCachedAnalysisExplanations,
+} from "@/lib/supabase/analyses";
 
 interface AnalysisPageProps {
   params: Promise<{ id: string }>;
@@ -39,7 +44,10 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
     );
   }
 
-  const graph = await getAnalysisGraphData(id);
+  const [graph, initialExplanations] = await Promise.all([
+    getAnalysisGraphData(id),
+    getCachedAnalysisExplanations(id, PINNED_EXPLAIN_MODEL),
+  ]);
   if (!graph) {
     notFound();
   }
@@ -49,6 +57,7 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
     : graph.analysis.projects?.name ?? "repository";
 
   const categories = deriveCategories(graph.data.files, graph.data.framework);
+  const tracingStatus = getTracingStatus();
 
   return (
     <CanvasShell
@@ -58,6 +67,8 @@ export default async function AnalysisPage({ params }: AnalysisPageProps) {
       analysis={graph.analysis}
       organization={organization}
       orgRole={orgRole}
+      initialExplanations={initialExplanations}
+      initialTracingStatus={tracingStatus}
     />
   );
 }

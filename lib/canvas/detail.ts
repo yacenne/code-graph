@@ -61,10 +61,11 @@ export interface RepoSummaryData {
 export function identifyFileKind(
   filePath: string,
   framework?: string | null,
-  assignedRole?: string | null
+  assignedRole?: string | null,
+  roleSource?: 'adapter' | 'ai'
 ): FileKindInfo {
   const roleId = resolveFileRoleId(
-    { path: filePath, role: assignedRole ?? undefined },
+    { path: filePath, role: assignedRole ?? undefined, roleSource },
     framework
   );
   const roleDef = getRoleDefinition(framework, roleId);
@@ -93,7 +94,7 @@ export function computeRepoSummary(
 
   let unidentifiedCount = 0;
   for (const f of data.files) {
-    if (!identifyFileKind(f.path, taxonomy.id, f.role).isConvention) {
+    if (!identifyFileKind(f.path, taxonomy.id, f.role, f.roleSource).isConvention) {
       unidentifiedCount++;
     }
   }
@@ -149,7 +150,7 @@ export function computeFileDetail(
 
   const dependencies: ConnectedFileItem[] = dependencyTargetPaths.map((targetPath) => {
     const targetFile = fileMap.get(targetPath);
-    const kind = identifyFileKind(targetPath, data.framework, targetFile?.role);
+    const kind = identifyFileKind(targetPath, data.framework, targetFile?.role, targetFile?.roleSource);
     const nodeId = folding.fileToNodeId.get(targetPath);
     const fileName = targetPath.includes('/')
       ? targetPath.slice(targetPath.lastIndexOf('/') + 1)
@@ -175,7 +176,7 @@ export function computeFileDetail(
 
   const dependents: ConnectedFileItem[] = dependentSourcePaths.map((sourcePath) => {
     const sourceFile = fileMap.get(sourcePath);
-    const kind = identifyFileKind(sourcePath, data.framework, sourceFile?.role);
+    const kind = identifyFileKind(sourcePath, data.framework, sourceFile?.role, sourceFile?.roleSource);
     const nodeId = folding.fileToNodeId.get(sourcePath);
     const fileName = sourcePath.includes('/')
       ? sourcePath.slice(sourcePath.lastIndexOf('/') + 1)
@@ -193,7 +194,7 @@ export function computeFileDetail(
 
   return {
     file,
-    kind: identifyFileKind(file.path, data.framework, file.role),
+    kind: identifyFileKind(file.path, data.framework, file.role, file.roleSource),
     nodeId: folding.fileToNodeId.get(filePath) ?? '',
     dependencies,
     dependents,

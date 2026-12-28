@@ -15,6 +15,23 @@ import {
   computeRepositoryInsights,
 } from "@/lib/canvas/graph-math";
 import { InsightsPanel } from "@/components/canvas/insights-panel";
+import { ExplanationRenderer } from "@/components/shell/explanation-renderer";
+import type { StalenessResult } from "@/lib/ai/github-content";
+
+export interface ClientExplanationEntry {
+  targetType: "file" | "folder";
+  targetKey: string;
+  content: string;
+  cached: boolean;
+  model: string;
+  contentHash: string;
+  staleness?: StalenessResult;
+}
+
+export interface TracingStatusInfo {
+  configured: boolean;
+  project: string;
+}
 
 export interface DetailPaneProps {
   data: ParserResult;
@@ -29,6 +46,16 @@ export interface DetailPaneProps {
   onHoverTargetChange?: (target: HoverTarget | null) => void;
   activeTab: "structure" | "explanation";
   onTabChange: (tab: "structure" | "explanation") => void;
+  explanations: Record<string, ClientExplanationEntry>;
+  explainingKey: string | null;
+  explainError: string | null;
+  onExplain: (targetType: "file" | "folder", targetKey: string) => void;
+  onFocusFile: (filePath: string) => void;
+  onFocusFolder: (folderPath: string) => void;
+  onRerun?: () => void;
+  isRerunning?: boolean;
+  tracingStatus: TracingStatusInfo;
+  isClassifyingRoles?: boolean;
 }
 
 export function DetailPane({
@@ -44,6 +71,16 @@ export function DetailPane({
   onHoverTargetChange,
   activeTab,
   onTabChange,
+  explanations,
+  explainingKey,
+  explainError,
+  onExplain,
+  onFocusFile,
+  onFocusFolder,
+  onRerun,
+  isRerunning,
+  tracingStatus,
+  isClassifyingRoles,
 }: DetailPaneProps) {
   // 1. Repository summary (resting state)
   const repoSummary = useMemo(() => {
@@ -75,6 +112,36 @@ export function DetailPane({
 
   // Quick file map for metadata lookup during transitive walks
   const fileMap = useMemo(() => new Map(data.files.map((f) => [f.path, f])), [data.files]);
+  const allFilePaths = useMemo(() => data.files.map((f) => f.path), [data.files]);
+  const allFolderPaths = useMemo(
+    () => Array.from(new Set([...data.folders, ...folding.nodes.map((n) => n.dir)])),
+    [data.folders, folding.nodes]
+  );
+
+  const activeExplanationTarget = useMemo(() => {
+    if (fileDetail) {
+      return {
+        targetType: "file" as const,
+        targetKey: fileDetail.file.path,
+        cacheKey: `file:${fileDetail.file.path}`,
+      };
+    }
+    if (folderDetail) {
+      return {
+        targetType: "folder" as const,
+        targetKey: folderDetail.node.dir,
+        cacheKey: `folder:${folderDetail.node.dir}`,
+      };
+    }
+    return null;
+  }, [fileDetail, folderDetail]);
+
+  const activeExplanation = activeExplanationTarget
+    ? explanations[activeExplanationTarget.cacheKey]
+    : undefined;
+  const isExplainingActive =
+    activeExplanationTarget !== null &&
+    explainingKey === activeExplanationTarget.cacheKey;
 
   // Pure transitive walks computed instantly over edge list (2 levels deep)
   const blastRadiusItems = useMemo(() => {
@@ -164,66 +231,147 @@ export function DetailPane({
       {/* Pane Body Area */}
       <div className="flex-1 overflow-y-auto">
         {/* ========================================================= */}
-        {/* TAB: EXPLANATION (Empty state until model call fills it)   */}
+        {/* TAB: EXPLANATION                                          */}
         {/* ========================================================= */}
         {activeTab === "explanation" && (
-          <div className="p-4 space-y-4">
-            {fileDetail ? (
-              <div className="space-y-3">
-                <div className="border border-surface-border rounded p-2.5 bg-surface-subtle/40 space-y-1">
-                  <div className="text-[10px] uppercase text-muted-text">
-                    Target File
-                  </div>
-                  <div className="font-semibold text-foreground text-[11px] break-all">
-                    {fileDetail.file.path}
-                  </div>
-                  <div className="text-[10px] text-muted-text flex items-center gap-3 pt-1">
-                    <span>{fileDetail.file.lines} lines</span>
-                    <span>•</span>
-                    <span className="text-emerald-500 font-medium">
-                      ← {fileDetail.file.fanIn} in
-                    </span>
-                    <span>•</span>
-                    <span className="text-amber-500 font-medium">
-                      → {fileDetail.file.fanOut} out
-                    </span>
-                  </div>
+          <div className="p-3 space-y-3">
+            {!tracingStatus.configured && (
+              <div className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] font-sans text-foreground space-y-0.5">
+                <div className="font-mono text-[10px] uppercase tracking-wider font-semibold text-amber-500">
+                  Tracing unconfigured
                 </div>
-
-                <div className="rounded border border-dashed border-surface-border p-4 text-center space-y-2 bg-surface-subtle/20">
-                  <div className="text-xs font-semibold text-foreground">
-                    No explanation generated
-                  </div>
-                  <p className="text-[11px] text-muted-text leading-relaxed font-sans">
-                    AI explanations will be generated from this file and its real
-                    neighbours using model tracing. This feature will be
-                    connected in a subsequent phase.
-                  </p>
-                </div>
+                <p className="text-[11px] text-muted-text leading-snug">
+                  LANGSMITH_API_KEY is absent. Explanations still run, but no traces are recorded.
+                </p>
               </div>
-            ) : folderDetail ? (
+            )}
+
+            {fileDetail || folderDetail ? (
               <div className="space-y-3">
-                <div className="border border-surface-border rounded p-2.5 bg-surface-subtle/40 space-y-1">
-                  <div className="text-[10px] uppercase text-muted-text">
-                    Target Folder
+                <div className="border border-surface-border rounded p-2.5 bg-surface-subtle/40 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[10px] uppercase text-muted-text">
+                      {fileDetail ? "Target File" : "Target Folder"}
+                    </div>
+                    {activeExplanationTarget && (
+                      <button
+                        type="button"
+                        disabled={isExplainingActive}
+                        onClick={() =>
+                          onExplain(
+                            activeExplanationTarget.targetType,
+                            activeExplanationTarget.targetKey
+                          )
+                        }
+                        className="px-2.5 py-1 rounded border border-accent bg-accent text-accent-foreground text-[11px] font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50"
+                      >
+                        {isExplainingActive ? "Explaining..." : "Explain"}
+                      </button>
+                    )}
                   </div>
-                  <div className="font-semibold text-foreground text-[11px] truncate">
-                    {folderDetail.node.dir}
-                  </div>
-                  <div className="text-[10px] text-muted-text">
-                    {folderDetail.node.fileCount} files inside
-                  </div>
+
+                  {fileDetail ? (
+                    <>
+                      <div className="font-semibold text-foreground text-[11px] break-all">
+                        {fileDetail.file.path}
+                      </div>
+                      <div className="text-[10px] text-muted-text flex items-center gap-3 pt-0.5">
+                        <span>{fileDetail.file.lines} lines</span>
+                        <span>•</span>
+                        <span className="text-emerald-500 font-medium">
+                          ← {fileDetail.file.fanIn} in
+                        </span>
+                        <span>•</span>
+                        <span className="text-amber-500 font-medium">
+                          → {fileDetail.file.fanOut} out
+                        </span>
+                      </div>
+                    </>
+                  ) : folderDetail ? (
+                    <>
+                      <div className="font-semibold text-foreground text-[11px] break-all">
+                        {folderDetail.node.dir}
+                      </div>
+                      <div className="text-[10px] text-muted-text flex items-center gap-3 pt-0.5">
+                        <span>{folderDetail.node.fileCount} files</span>
+                        <span>•</span>
+                        <span className="text-emerald-500 font-medium">
+                          ← {folderDetail.node.fanIn} in
+                        </span>
+                        <span>•</span>
+                        <span className="text-amber-500 font-medium">
+                          → {folderDetail.node.fanOut} out
+                        </span>
+                      </div>
+                    </>
+                  ) : null}
                 </div>
 
-                <div className="rounded border border-dashed border-surface-border p-4 text-center space-y-2 bg-surface-subtle/20">
-                  <div className="text-xs font-semibold text-foreground">
-                    No explanation available
+                {activeExplanation?.staleness?.isStale && (
+                  <div className="rounded border border-amber-500/50 bg-amber-500/10 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] uppercase tracking-wider font-semibold text-amber-500">
+                        Explanation stale
+                      </span>
+                      {onRerun && (
+                        <button
+                          type="button"
+                          disabled={isRerunning}
+                          onClick={onRerun}
+                          className="px-2 py-0.5 rounded border border-amber-500/60 bg-surface text-foreground text-[10px] font-semibold hover:bg-surface-subtle cursor-pointer disabled:opacity-50"
+                        >
+                          {isRerunning ? "Re-analysing..." : "Re-analyse"}
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[11px] font-sans text-foreground/90 leading-snug">
+                      {activeExplanation.staleness.reason ??
+                        "The repository has moved past the analysed commit."}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-muted-text leading-relaxed font-sans">
-                    Explanations are generated for individual files. Select a file
-                    inside this folder to view its explanation.
-                  </p>
-                </div>
+                )}
+
+                {explainError && (
+                  <div className="rounded border border-red-500/40 bg-red-500/10 p-2.5 text-[11px] font-sans text-red-400">
+                    {explainError}
+                  </div>
+                )}
+
+                {activeExplanation ? (
+                  <div className="space-y-2.5">
+                    <div className="rounded border border-surface-border bg-surface p-3">
+                      <ExplanationRenderer
+                        content={activeExplanation.content}
+                        filePaths={allFilePaths}
+                        folderPaths={allFolderPaths}
+                        onSelectFile={onFocusFile}
+                        onSelectFolder={onFocusFolder}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-muted-text px-0.5">
+                      <span>{activeExplanation.model}</span>
+                      <span>
+                        {activeExplanation.cached ? "cached" : "generated"}
+                        {tracingStatus.configured
+                          ? ` · traced (${tracingStatus.project})`
+                          : " · tracing off"}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded border border-dashed border-surface-border p-4 text-center space-y-2 bg-surface-subtle/20">
+                    <div className="text-xs font-semibold text-foreground">
+                      {isExplainingActive
+                        ? "Generating explanation..."
+                        : "No explanation generated"}
+                    </div>
+                    <p className="text-[11px] text-muted-text leading-relaxed font-sans">
+                      {fileDetail
+                        ? "Click Explain to summarize this file from its source and real neighbours."
+                        : "Click Explain to summarize what lives in this folder and why other files depend on it."}
+                    </p>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-3">
@@ -238,11 +386,10 @@ export function DetailPane({
 
                 <div className="rounded border border-dashed border-surface-border p-4 text-center space-y-2 bg-surface-subtle/20">
                   <div className="text-xs font-semibold text-foreground">
-                    No explanation generated
+                    Select a file or folded folder
                   </div>
                   <p className="text-[11px] text-muted-text leading-relaxed font-sans">
-                    Select any file on the map to inspect its structure and
-                    generate an explanation.
+                    Select any file or folder node on the map, then click Explain.
                   </p>
                 </div>
               </div>
@@ -336,7 +483,7 @@ export function DetailPane({
 
                   <div className="space-y-1 pt-1">
                     {repoSummary.mostDependedFiles.slice(0, 10).map((file) => {
-                      const kind = identifyFileKind(file.path, data.framework, file.role);
+                      const kind = identifyFileKind(file.path, data.framework, file.role, file.roleSource);
                       const isHovered = isFileHovered(file.path);
                       const nodeId = folding.fileToNodeId.get(file.path);
 
@@ -392,7 +539,7 @@ export function DetailPane({
 
                   <div className="space-y-1 pt-1">
                     {repoSummary.readingStartFiles.slice(0, 10).map((file) => {
-                      const kind = identifyFileKind(file.path, data.framework, file.role);
+                      const kind = identifyFileKind(file.path, data.framework, file.role, file.roleSource);
                       const isHovered = isFileHovered(file.path);
                       const nodeId = folding.fileToNodeId.get(file.path);
 
@@ -497,6 +644,16 @@ export function DetailPane({
                         <span className="font-semibold text-foreground">
                           {fileDetail.kind.name}
                         </span>
+                        {fileDetail.file.roleSource === "ai" && (
+                          <span className="text-[9px] px-1 py-0.2 rounded border border-surface-border bg-surface-subtle text-muted-text">
+                            AI
+                          </span>
+                        )}
+                        {!fileDetail.kind.isConvention && isClassifyingRoles && (
+                          <span className="text-[9px] text-muted-text">
+                            (classifying...)
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -608,7 +765,7 @@ export function DetailPane({
                       <div className="space-y-1 pt-1">
                         {blastRadiusItems.map((item) => {
                           const file = fileMap.get(item.path);
-                          const kind = identifyFileKind(item.path, data.framework, file?.role);
+                          const kind = identifyFileKind(item.path, data.framework, file?.role, file?.roleSource);
                           const isHovered = isFileHovered(item.path);
                           const nodeId = folding.fileToNodeId.get(item.path);
 
@@ -694,7 +851,7 @@ export function DetailPane({
                       <div className="space-y-1 pt-1">
                         {dependencyChainItems.map((item) => {
                           const file = fileMap.get(item.path);
-                          const kind = identifyFileKind(item.path, data.framework, file?.role);
+                          const kind = identifyFileKind(item.path, data.framework, file?.role, file?.roleSource);
                           const isHovered = isFileHovered(item.path);
                           const nodeId = folding.fileToNodeId.get(item.path);
 
@@ -966,7 +1123,7 @@ export function DetailPane({
 
                   <div className="space-y-1">
                     {folderDetail.node.files.map((file) => {
-                      const kind = identifyFileKind(file.path, data.framework, file.role);
+                      const kind = identifyFileKind(file.path, data.framework, file.role, file.roleSource);
                       const isHovered = isFileHovered(file.path);
 
                       return (

@@ -41,6 +41,7 @@ export interface CanvasViewProps {
   selectedCategoryId?: string | null;
   onSelectFile?: (filePath: string) => void;
   onSelectNode?: (nodeId: string) => void;
+  focusRequest?: { nodeId: string; seq: number } | null;
 }
 
 function CanvasViewInner({
@@ -54,6 +55,7 @@ function CanvasViewInner({
   onHoverTargetChange,
   selectedCategoryId,
   onSelectFile,
+  focusRequest,
 }: CanvasViewProps) {
   const { getViewport, setViewport, fitView } = useReactFlow();
 
@@ -127,6 +129,20 @@ function CanvasViewInner({
       return () => clearTimeout(timer);
     }
   }, [folding.nodes.length, rawNodes.length, fitView]);
+
+  // Pan/focus map onto target node when clicked from an explanation path link
+  useEffect(() => {
+    if (!focusRequest?.nodeId) return;
+    const timer = setTimeout(() => {
+      fitView({
+        nodes: [{ id: focusRequest.nodeId }],
+        duration: 250,
+        padding: 0.45,
+        maxZoom: 1.25,
+      });
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [focusRequest, fitView]);
 
   // Handlers
   const handleToggleOpen = useCallback((nodeId: string) => {

@@ -31,8 +31,10 @@ export interface FileNode {
   fanIn: number;
   /** Number of distinct internal files that this file imports */
   fanOut: number;
-  /** Optional role assigned by a framework adapter */
+  /** Optional role assigned by a framework adapter or AI classifier */
   role?: string;
+  /** Origin of the assigned role */
+  roleSource?: 'adapter' | 'ai';
   /** Exported names read from a CommonJS module (when present) */
   exports?: string[];
 }
