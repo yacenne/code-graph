@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { DEFAULT_ADAPTERS } from '../lib/adapters';
 import { parseRepository } from '../lib/parser';
 
 async function main(): Promise<void> {
@@ -46,7 +47,9 @@ Options:
   console.log(`========================================================\n`);
 
   const startTime = Date.now();
-  const result = await parseRepository(absoluteRepoPath);
+  const result = await parseRepository(absoluteRepoPath, {
+    adapters: DEFAULT_ADAPTERS,
+  });
   const elapsedMs = Date.now() - startTime;
 
   const { coverage, files, edges, folders } = result;
@@ -135,6 +138,16 @@ Options:
     const bytes = fs.statSync(outputAbs).size;
     console.log(`\n8. Output Contract:`);
     console.log(`   Written to: ${outputAbs} (${bytes} bytes)`);
+  }
+
+  console.log(`\n9. Adapter & Routes:`);
+  console.log(`   Framework matched: ${result.framework ?? 'generic'}`);
+  console.log(`   Extracted routes:  ${result.routes?.length ?? 0}`);
+  for (const r of (result.routes ?? []).slice(0, 10)) {
+    console.log(`     ${r.method.padEnd(7)} ${r.path.padEnd(32)} (${r.filePath}${r.line ? `:${r.line}` : ''})`);
+  }
+  if ((result.routes?.length ?? 0) > 10) {
+    console.log(`     ... and ${(result.routes?.length ?? 0) - 10} more routes`);
   }
 
   console.log(`\nCompleted in ${elapsedMs}ms.\n`);

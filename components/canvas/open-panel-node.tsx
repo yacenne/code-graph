@@ -4,7 +4,7 @@ import React, { memo } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import type { OpenPanelNodeType } from "@/lib/canvas/layout";
 import { MAX_VISIBLE_ROWS, OPEN_PANEL_WIDTH } from "@/lib/canvas/layout";
-import { classifyFileCategory, CATEGORY_TOKENS } from "@/lib/canvas/categories";
+import { getCategoryDisplay, classifyFileCategory } from "@/lib/canvas/categories";
 import type { FileNode } from "@/lib/parser/types";
 
 export const OpenPanelNode = memo(function OpenPanelNode({
@@ -20,6 +20,7 @@ export const OpenPanelNode = memo(function OpenPanelNode({
     activeFilePaths,
     categoryMatchCount,
     selectedCategoryId,
+    framework,
     onClose,
     onSelectNode,
     onSelectFile,
@@ -113,8 +114,8 @@ export const OpenPanelNode = memo(function OpenPanelNode({
           const isFileSelected = selectedFilePath === file.path;
           const isFileHovered = hoveredFilePath === file.path;
           const isFileActive = activeFilePaths.has(file.path);
-          const categoryId = classifyFileCategory(file.path);
-          const color = CATEGORY_TOKENS[categoryId]?.color ?? "#71717a";
+          const categoryId = classifyFileCategory(file.path, framework, file.role, file.roleSource);
+          const { color } = getCategoryDisplay(categoryId, framework);
           const isCategoryMatch = !selectedCategoryId || categoryId === selectedCategoryId;
 
           // Short file name display

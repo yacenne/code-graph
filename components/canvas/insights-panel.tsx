@@ -7,7 +7,7 @@ import {
   type InsightSection,
   type CycleInsightItem,
 } from "@/lib/canvas/graph-math";
-import { classifyFileCategory, CATEGORY_TOKENS } from "@/lib/canvas/categories";
+import { classifyFileCategory, getCategoryDisplay } from "@/lib/canvas/categories";
 
 export interface InsightsPanelProps {
   data: ParserResult;
@@ -20,6 +20,11 @@ export function InsightsPanel({
   onSelectFile,
   onHoverFile,
 }: InsightsPanelProps) {
+  const fileRoleMap = useMemo(
+    () => new Map(data.files.map((f) => [f.path, f.role])),
+    [data.files]
+  );
+
   // Pure calculation over edge and file lists
   const insights = useMemo(() => {
     return computeRepositoryInsights(data);
@@ -99,8 +104,12 @@ export function InsightsPanel({
                         <div className="flex flex-wrap items-center gap-1 text-[10px]">
                           {item.cycle.map((nodePath, hopIdx) => {
                             const isLast = hopIdx === item.cycle.length - 1;
-                            const categoryId = classifyFileCategory(nodePath);
-                            const color = CATEGORY_TOKENS[categoryId]?.color ?? "#71717a";
+                            const categoryId = classifyFileCategory(
+                              nodePath,
+                              data.framework,
+                              fileRoleMap.get(nodePath)
+                            );
+                            const { color } = getCategoryDisplay(categoryId, data.framework);
 
                             return (
                               <React.Fragment key={`${item.key}-${hopIdx}-${nodePath}`}>
@@ -143,8 +152,12 @@ export function InsightsPanel({
                 ) : section.fileItems ? (
                   <div className="space-y-1 pt-1 max-h-56 overflow-y-auto">
                     {section.fileItems.slice(0, 30).map((item) => {
-                      const categoryId = classifyFileCategory(item.path);
-                      const color = CATEGORY_TOKENS[categoryId]?.color ?? "#71717a";
+                      const categoryId = classifyFileCategory(
+                        item.path,
+                        data.framework,
+                        fileRoleMap.get(item.path)
+                      );
+                      const { color } = getCategoryDisplay(categoryId, data.framework);
 
                       return (
                         <button

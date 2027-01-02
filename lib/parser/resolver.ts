@@ -241,6 +241,22 @@ export class ModuleResolver {
     return null;
   }
 
+  private tryResolveDirectoryIndex(dirPath: string): string | null {
+    for (const idx of INDEX_EXTENSIONS) {
+      const withIndex = dirPath + idx;
+      if (fs.existsSync(withIndex)) {
+        try {
+          if (fs.statSync(withIndex).isFile()) {
+            return withIndex;
+          }
+        } catch {
+          // Continue
+        }
+      }
+    }
+    return null;
+  }
+
   /**
    * Resolves a raw import specifier.
    */
@@ -285,11 +301,20 @@ export class ModuleResolver {
       };
     }
 
-    // 3. Relative import (starts with ./ or ../)
-    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    // 3. Relative import ('.', '..', './...', or '../...')
+    if (
+      specifier === '.' ||
+      specifier === '..' ||
+      specifier.startsWith('./') ||
+      specifier.startsWith('../')
+    ) {
       const sourceDir = path.dirname(path.resolve(this.repoRoot, sourceFile));
       const candidatePath = path.resolve(sourceDir, specifier);
-      const resolved = this.tryResolveFile(candidatePath);
+      // Exact '.' and '..' always refer to directories and must not match sibling files with appended extensions
+      const resolved =
+        specifier === '.' || specifier === '..'
+          ? this.tryResolveDirectoryIndex(candidatePath)
+          : this.tryResolveFile(candidatePath);
 
       if (resolved) {
         const rel = toPosix(path.relative(this.repoRoot, resolved));

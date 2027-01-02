@@ -5,6 +5,17 @@
 
 export type EdgeKind = 'import' | 're-export' | 'dynamic-import';
 
+export interface ExtractedRoute {
+  /** Relative POSIX path of the file defining the route */
+  filePath: string;
+  /** HTTP method (e.g. GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS, ALL) */
+  method: string;
+  /** Exact URL route pattern recovered from syntax */
+  path: string;
+  /** 1-indexed line number in source file where route is declared, if available */
+  line?: number;
+}
+
 export interface FileNode {
   /** Relative POSIX path from repository root (e.g. "lib/auth/org.ts") */
   path: string;
@@ -20,6 +31,12 @@ export interface FileNode {
   fanIn: number;
   /** Number of distinct internal files that this file imports */
   fanOut: number;
+  /** Optional role assigned by a framework adapter or AI classifier */
+  role?: string;
+  /** Origin of the assigned role */
+  roleSource?: 'adapter' | 'ai';
+  /** Exported names read from a CommonJS module (when present) */
+  exports?: string[];
 }
 
 export interface Edge {
@@ -116,6 +133,10 @@ export interface ParserResult {
   coverage: CoverageReport;
   /** Sorted list of distinct folders */
   folders: string[];
+  /** Identifier of the matched adapter (e.g. framework slug or "generic") */
+  framework?: string;
+  /** Exact routes extracted by the matched adapter */
+  routes?: ExtractedRoute[];
 }
 
 export type ParserStage = 'select' | 'parse';
@@ -123,6 +144,8 @@ export type ParserStage = 'select' | 'parse';
 export interface ParserOptions {
   /** Custom adapter if any; defaults to fallbackAdapter */
   adapter?: import('./adapter').FrameworkAdapter;
+  /** Ordered list of candidate adapters; first match wins */
+  adapters?: readonly import('./adapter').FrameworkAdapter[];
   /** Optional stage progress callback (used by callers without coupling parser to DB/UI) */
   onStage?: (stage: ParserStage, message: string) => void | Promise<void>;
   /** Optional hook invoked immediately after file selection, before AST parsing */

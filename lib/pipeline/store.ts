@@ -138,6 +138,7 @@ export async function bootstrapAnalysisRun(
         error_message: null,
         commit_hash: null,
         branch: null,
+        framework: 'generic',
         file_count: 0,
         edge_count: 0,
         coverage_percent: 0,
@@ -348,6 +349,74 @@ export async function storeParsedAnalysis(
     }
   }
 
+  // Insert file role assignments in batches
+  const roleRows: Array<{
+    organization_id: string;
+    analysis_id: string;
+    file_id: string;
+    role: string;
+  }> = [];
+
+  for (const file of result.files) {
+    if (!file.role) continue;
+    const fileId = fileIdByPath.get(file.path);
+    if (fileId) {
+      roleRows.push({
+        organization_id: organizationId,
+        analysis_id: analysisId,
+        file_id: fileId,
+        role: file.role,
+      });
+    }
+  }
+
+  for (let i = 0; i < roleRows.length; i += INSERT_BATCH_SIZE) {
+    const chunk = roleRows.slice(i, i + INSERT_BATCH_SIZE);
+    const { error: rolesError } = await supabase.from('file_roles').insert(chunk);
+
+    if (rolesError) {
+      throw new Error(`Failed to store file roles batch: ${rolesError.message}`);
+    }
+  }
+
+  // Insert extracted routes in batches
+  const routeRows: Array<{
+    organization_id: string;
+    analysis_id: string;
+    file_id: string;
+    method: string;
+    path: string;
+    line: number | null;
+  }> = [];
+  const seenRouteKeys = new Set<string>();
+
+  for (const route of result.routes ?? []) {
+    const fileId = fileIdByPath.get(route.filePath);
+    if (!fileId) continue;
+
+    const dedupeKey = `${fileId}::${route.method}::${route.path}`;
+    if (seenRouteKeys.has(dedupeKey)) continue;
+    seenRouteKeys.add(dedupeKey);
+
+    routeRows.push({
+      organization_id: organizationId,
+      analysis_id: analysisId,
+      file_id: fileId,
+      method: route.method,
+      path: route.path,
+      line: route.line ?? null,
+    });
+  }
+
+  for (let i = 0; i < routeRows.length; i += INSERT_BATCH_SIZE) {
+    const chunk = routeRows.slice(i, i + INSERT_BATCH_SIZE);
+    const { error: routesError } = await supabase.from('routes').insert(chunk);
+
+    if (routesError) {
+      throw new Error(`Failed to store extracted routes batch: ${routesError.message}`);
+    }
+  }
+
   const coveragePayload: CoverageReport = result.coverage;
 
   const { error: completeError } = await supabase
@@ -358,6 +427,7 @@ export async function storeParsedAnalysis(
       stage_message: `Completed: ${result.files.length} files, ${result.edges.length} edges (${coveragePercent.toFixed(1)}% coverage).`,
       failed_stage: null,
       error_message: null,
+      framework: result.framework ?? 'generic',
       file_count: result.files.length,
       edge_count: result.edges.length,
       coverage_percent: coveragePercent,

@@ -18,6 +18,7 @@ interface HeaderProps {
   commitHash?: string | null;
   onRerun?: () => void;
   isRerunning?: boolean;
+  tracingConfigured?: boolean;
 }
 
 export function Header({
@@ -28,6 +29,7 @@ export function Header({
   commitHash,
   onRerun,
   isRerunning,
+  tracingConfigured,
 }: HeaderProps) {
   return (
     <header className="h-11 border-b border-surface-border bg-surface px-3 flex items-center justify-between gap-4 select-none">
@@ -73,6 +75,14 @@ export function Header({
               >
                 <span>{isRerunning ? "Re-running..." : "Re-run"}</span>
               </button>
+            )}
+            {tracingConfigured === false && (
+              <span
+                className="h-6 px-2 text-[10px] font-mono rounded border border-amber-500/40 bg-amber-500/10 text-amber-500 flex items-center"
+                title="LANGSMITH_API_KEY is missing; AI calls succeed without tracing."
+              >
+                Tracing off
+              </span>
             )}
           </div>
         ) : (

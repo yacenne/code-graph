@@ -41,6 +41,7 @@ export interface CanvasViewProps {
   selectedCategoryId?: string | null;
   onSelectFile?: (filePath: string) => void;
   onSelectNode?: (nodeId: string) => void;
+  focusRequest?: { nodeId: string; seq: number } | null;
 }
 
 function CanvasViewInner({
@@ -54,6 +55,7 @@ function CanvasViewInner({
   onHoverTargetChange,
   selectedCategoryId,
   onSelectFile,
+  focusRequest,
 }: CanvasViewProps) {
   const { getViewport, setViewport, fitView } = useReactFlow();
 
@@ -83,8 +85,15 @@ function CanvasViewInner({
 
   // 3. Compute deterministic layout and node/edge models
   const { nodes: rawNodes, edges: rawEdges } = useMemo(() => {
-    return computeGraphLayout(folding, openNodeIds, selection, hoveredTarget, selectedCategoryId);
-  }, [folding, openNodeIds, selection, hoveredTarget, selectedCategoryId]);
+    return computeGraphLayout(
+      folding,
+      openNodeIds,
+      selection,
+      hoveredTarget,
+      selectedCategoryId,
+      data.framework
+    );
+  }, [folding, openNodeIds, selection, hoveredTarget, selectedCategoryId, data.framework]);
 
   // Refit constraint: "Opening a folder refits the view so the new panel is visible.
   // Refitting on open may only ever zoom out, never in."
@@ -120,6 +129,20 @@ function CanvasViewInner({
       return () => clearTimeout(timer);
     }
   }, [folding.nodes.length, rawNodes.length, fitView]);
+
+  // Pan/focus map onto target node when clicked from an explanation path link
+  useEffect(() => {
+    if (!focusRequest?.nodeId) return;
+    const timer = setTimeout(() => {
+      fitView({
+        nodes: [{ id: focusRequest.nodeId }],
+        duration: 250,
+        padding: 0.45,
+        maxZoom: 1.25,
+      });
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [focusRequest, fitView]);
 
   // Handlers
   const handleToggleOpen = useCallback((nodeId: string) => {

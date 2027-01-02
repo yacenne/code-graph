@@ -1,7 +1,7 @@
 import dagre from 'dagre';
 import type { Node, Edge } from '@xyflow/react';
 import type { FoldedNodeData, FoldingResult } from './folding';
-import { classifyFileCategory } from './categories';
+import { resolveFileRoleId } from '@/lib/adapters/taxonomy';
 
 export const MAX_VISIBLE_ROWS = 10;
 export const OPEN_PANEL_WIDTH = 290;
@@ -38,6 +38,7 @@ export interface OpenPanelPropsData {
   activeFilePaths: Set<string>;
   categoryMatchCount?: number;
   selectedCategoryId?: string | null;
+  framework?: string | null;
   onClose: (nodeId: string) => void;
   onSelectNode: (nodeId: string) => void;
   onSelectFile: (filePath: string, nodeId: string) => void;
@@ -66,7 +67,8 @@ export function computeGraphLayout(
   openNodeIds: Set<string>,
   selection: SelectionState | null,
   hoveredTarget?: HoverTarget | null,
-  selectedCategoryId?: string | null
+  selectedCategoryId?: string | null,
+  framework?: string | null
 ): {
   nodes: CanvasNode[];
   edges: Edge[];
@@ -152,7 +154,14 @@ export function computeGraphLayout(
     }
   }
 
-  const isAnySelected = selection !== null;
+    const fileRoleByPath = new Map<string, string>();
+    for (const n of folding.nodes) {
+      for (const f of n.files) {
+        fileRoleByPath.set(f.path, resolveFileRoleId(f, framework));
+      }
+    }
+
+    const isAnySelected = selection !== null;
 
   // Construct React Flow Nodes
   const nodes: CanvasNode[] = folding.nodes.map((n) => {
@@ -175,7 +184,7 @@ export function computeGraphLayout(
         : false;
 
     const categoryMatchCount = selectedCategoryId
-      ? n.files.filter((f) => classifyFileCategory(f.path) === selectedCategoryId).length
+      ? n.files.filter((f) => fileRoleByPath.get(f.path) === selectedCategoryId).length
       : undefined;
 
     let isDimmed = false;
@@ -205,6 +214,7 @@ export function computeGraphLayout(
           isHovered,
           categoryMatchCount,
           selectedCategoryId,
+          framework,
           selectedFilePath:
             selection?.type === 'file' && selection.nodeId === n.id
               ? selection.path ?? null
@@ -294,8 +304,8 @@ export function computeGraphLayout(
       let isEdgeMatchingCategory = true;
       if (selectedCategoryId) {
         isEdgeMatchingCategory =
-          classifyFileCategory(e.sourceFile) === selectedCategoryId ||
-          classifyFileCategory(e.targetFile) === selectedCategoryId;
+          fileRoleByPath.get(e.sourceFile) === selectedCategoryId ||
+          fileRoleByPath.get(e.targetFile) === selectedCategoryId;
       }
 
       let isDimmed = false;
@@ -382,8 +392,8 @@ export function computeGraphLayout(
     if (selectedCategoryId) {
       isEdgeMatchingCategory = edgeGroup.some(
         (e) =>
-          classifyFileCategory(e.sourceFile) === selectedCategoryId ||
-          classifyFileCategory(e.targetFile) === selectedCategoryId
+          fileRoleByPath.get(e.sourceFile) === selectedCategoryId ||
+          fileRoleByPath.get(e.targetFile) === selectedCategoryId
       );
     }
 
